@@ -129,6 +129,7 @@ class DataBase:
                         GlobalSetting.create_table(conn)
                         ImageEmbedding.create_table(conn)
                         ImageEmbeddingFail.create_table(conn)
+                        ImageHash.create_table(conn)
                         TopicTitleCache.create_table(conn)
                         TopicClusterCache.create_table(conn)
                         UserTagPending.create_table(conn)
@@ -165,6 +166,23 @@ def commit_with_retry(conn: Connection, retries: int = 5) -> None:
                 raise
             time.sleep(delay)
             delay *= 2
+
+
+def is_gone(path: str) -> bool:
+    """Is there no such file any more? Anything else than "not found" (no permission, I/O error) says nothing."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def tree_bounds(folder_path: str):
+    """Range [low, high) of the paths below a folder, in the binary order of the path columns."""
+    prefix = os.path.normpath(folder_path).rstrip(os.sep) + os.sep
+    return prefix, prefix[:-1] + chr(ord(os.sep) + 1)
 
 
 class Image:
@@ -229,6 +247,10 @@ class Image:
         self.path = os.path.normpath(new_path)
         with closing(conn.cursor()) as cur:
             if force: # force update path
+                # the overwritten row takes its image hash and pairs with it
+                ImageHash.delete(
+                    cur, [r[0] for r in cur.execute("SELECT id FROM image WHERE path = ?", (self.path,)).fetchall()]
+                )
                 cur.execute("DELETE FROM image WHERE path = ?", (self.path,))
             cur.execute("UPDATE image SET path = ? WHERE id = ?", (self.path, self.id))
 
@@ -316,9 +338,51 @@ class Image:
             # so deletion works regardless of FK settings and keeps DB clean.
             cur.execute("DELETE FROM image_embedding WHERE image_id = ?", (int(image_id),))
             cur.execute("DELETE FROM image_embedding_fail WHERE image_id = ?", (int(image_id),))
+            ImageHash.delete(cur, [int(image_id)])
             cur.execute("DELETE FROM image_tag WHERE image_id = ?", (int(image_id),))
             cur.execute("DELETE FROM image WHERE id = ?", (image_id,))
             conn.commit()
+
+    @classmethod
+    def remove_unchanged_missing(cls, conn: Connection, rows: List[tuple]) -> int:
+        """Remove the rows (id, path) whose file is gone, unless the row has changed its path meanwhile.
+
+        Moving a file in IIB moves it on disk first and updates the row afterwards, so a row is
+        only deleted by id *and* the path that was seen missing. The cascade (tags with their
+        counts, embeddings) covers the rows that were really deleted. Returns how many were.
+        """
+        removed = 0
+        for start in range(0, len(rows), 500):
+            try:
+                with closing(conn.cursor()) as cur:
+                    ids = []
+                    for image_id, path in rows[start : start + 500]:
+                        # checked right before the delete, not when the row was picked
+                        if not is_gone(path):
+                            continue
+                        cur.execute("DELETE FROM image WHERE id = ? AND path = ?", (image_id, path))
+                        if cur.rowcount:
+                            ids.append(image_id)
+                    if ids:
+                        placeholders = ",".join("?" * len(ids))
+                        cur.execute(
+                            f"SELECT tag_id, COUNT(*) FROM image_tag WHERE image_id IN ({placeholders}) GROUP BY tag_id",
+                            ids,
+                        )
+                        for tag_id, n in cur.fetchall():
+                            Tag.add_count(conn, tag_id, -n)
+                        for table in ("image_tag", "image_embedding", "image_embedding_fail"):
+                            cur.execute(f"DELETE FROM {table} WHERE image_id IN ({placeholders})", ids)
+                        ImageHash.delete(cur, ids)
+                commit_with_retry(conn)
+                removed += len(ids)
+            except Exception as e:
+                conn.rollback()
+                from scripts.iib.logger import logger
+
+                logger.error("Failed to remove the rows of missing files: %s", e)
+                return removed
+        return removed
 
     @classmethod
     def safe_batch_remove(cls, conn: Connection, image_ids: List[int]) -> None:
@@ -337,6 +401,7 @@ class Image:
                     f"DELETE FROM image_embedding_fail WHERE image_id IN ({placeholders})",
                     image_ids,
                 )
+                ImageHash.delete(cur, image_ids)
                 cur.execute(
                     f"DELETE FROM image_tag WHERE image_id IN ({placeholders})",
                     image_ids,
@@ -637,6 +702,85 @@ class ImageEmbeddingFail:
     def delete(cls, conn: Connection, *, image_id: int, model: str):
         with closing(conn.cursor()) as cur:
             cur.execute("DELETE FROM image_embedding_fail WHERE image_id = ? AND model = ?", (int(image_id), str(model)))
+
+
+class ImageHash:
+    """
+    Pixel hash and perceptual hash per image, the basis of the image groups (scripts/iib/image_hash.py).
+
+    phash is NULL for flat images. A row is current only while its version is HASH_VERSION and its size and
+    date are those of the image row. status 'fail' records an image that could not be decoded (error says
+    why), so it is not retried on every run.
+
+    image_hash_pair holds the pairs of images whose pHashes are at most 12 bits apart (a < b are image ids).
+    paired is 0 until the image has been compared with the others; a new hash row starts unpaired.
+    """
+
+    @classmethod
+    def create_table(cls, conn: Connection):
+        with closing(conn.cursor()) as cur:
+            cur.execute(
+                """CREATE TABLE IF NOT EXISTS image_hash (
+                    image_id INTEGER PRIMARY KEY,
+                    pixel_sha TEXT,
+                    phash INTEGER,
+                    gray BLOB,
+                    version INTEGER NOT NULL,
+                    size INTEGER,
+                    date TEXT,
+                    status TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    error TEXT,
+                    paired INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY (image_id) REFERENCES image(id)
+                )"""
+            )
+            try:
+                cur.execute("ALTER TABLE image_hash ADD COLUMN paired INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                # the column exists
+                pass
+            cur.execute(
+                """CREATE TABLE IF NOT EXISTS image_hash_pair (
+                    a INTEGER NOT NULL,
+                    b INTEGER NOT NULL,
+                    distance INTEGER NOT NULL,
+                    PRIMARY KEY (a, b)
+                ) WITHOUT ROWID"""
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS image_hash_pair_idx_b ON image_hash_pair(b)")
+
+    @classmethod
+    def delete_pairs(cls, cur, image_ids: List[int]) -> None:
+        for i in range(0, len(image_ids), 400):
+            batch = image_ids[i : i + 400]
+            marks = ",".join("?" * len(batch))
+            cur.execute(f"DELETE FROM image_hash_pair WHERE a IN ({marks}) OR b IN ({marks})", batch + batch)
+
+    @classmethod
+    def delete(cls, cur, image_ids: List[int]) -> None:
+        """Delete the hash rows of the images and the pairs they are part of. The caller commits."""
+        cls.delete_pairs(cur, image_ids)
+        for i in range(0, len(image_ids), 900):
+            batch = image_ids[i : i + 900]
+            cur.execute(f"DELETE FROM image_hash WHERE image_id IN ({','.join('?' * len(batch))})", batch)
+
+    @classmethod
+    def upsert_many(cls, conn: Connection, rows: List[tuple]) -> None:
+        """rows: (image_id, pixel_sha, phash, gray, version, size, date, status, error).
+
+        Rows of images that were deleted meanwhile are skipped. A stored row starts unpaired and its
+        pairs are dropped (the hash may have changed). The caller commits.
+        """
+        now = datetime.now().isoformat()
+        with closing(conn.cursor()) as cur:
+            cls.delete_pairs(cur, [r[0] for r in rows])
+            cur.executemany(
+                """INSERT OR REPLACE INTO image_hash
+                   (image_id, pixel_sha, phash, gray, version, size, date, status, error, updated_at)
+                   SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM image WHERE id = ?)""",
+                [(*r, now, r[0]) for r in rows],
+            )
 
 
 class TopicTitleCache:
@@ -1367,7 +1511,8 @@ class Folder:
                 )
 
     @classmethod
-    def get_expired_dirs(cls, conn: Connection):
+    def get_expired_dirs(cls, conn: Connection, missing: Optional[List[str]] = None):
+        """Folders whose scan mark is outdated; the vanished ones are appended to `missing` if given."""
         dirs: List[str] = []
         with closing(conn.cursor()) as cur:
             cur.execute("SELECT * FROM folders")
@@ -1381,6 +1526,10 @@ class Folder:
                 # 一次 os.stat 同时完成存在性和 mtime 检查（原先 exists + getmtime 两次 stat）
                 try:
                     folder_stat = os.stat(folder_path)
+                except (FileNotFoundError, NotADirectoryError):
+                    if missing is not None:
+                        missing.append(folder_path)
+                    continue
                 except OSError:
                     continue
                 if get_formatted_date(folder_stat.st_mtime) != row[2]:
@@ -1397,6 +1546,19 @@ class Folder:
     def remove_all(cls, conn: Connection):
         with closing(conn.cursor()) as cur:
             cur.execute("DELETE FROM folders")
+            conn.commit()
+
+    @classmethod
+    def remove_missing_under(cls, conn: Connection, folder_path: str):
+        """Remove the scan marks of a folder and the folders below it that no longer exist."""
+        low, high = tree_bounds(folder_path)
+        with closing(conn.cursor()) as cur:
+            cur.execute(
+                "SELECT id, path FROM folders WHERE path = ? OR (path >= ? AND path < ?)",
+                (os.path.normpath(folder_path), low, high),
+            )
+            ids = [(i,) for i, p in cur.fetchall() if is_gone(p)]
+            cur.executemany("DELETE FROM folders WHERE id = ?", ids)
             conn.commit()
 
 
@@ -1564,32 +1726,46 @@ class DirCoverCache:
                 CREATE TABLE IF NOT EXISTS dir_cover_cache (
                     folder_path TEXT PRIMARY KEY,
                     modified_time TEXT,
-                    media_files TEXT
+                    media_files TEXT,
+                    dep_dirs TEXT
                 )
             """)
+            try:
+                cur.execute("ALTER TABLE dir_cover_cache ADD COLUMN dep_dirs TEXT")
+            except sqlite3.OperationalError:
+                pass
 
     @classmethod
     def is_cache_expired(cls, conn, folder_path):
+        """
+        Expired unless the folder and every subfolder its cover was built from still have the mtime they had
+        before the build (dep_dirs, the folder itself included). A change below a subfolder does not touch the
+        parent's mtime, which is why the subfolders are listed. The map is bounded
+        (dir_cover_cache.MAX_DEP_DIRS), so this costs at most that many stat calls, whatever the size of the
+        tree. Rows of earlier formats (NULL, a list, a map without the folder itself) are rebuilt once.
+        """
         with closing(conn.cursor()) as cur:
-            cur.execute("SELECT modified_time FROM dir_cover_cache WHERE folder_path = ?", (folder_path,))
-            result = cur.fetchone()
-
-        if not result:
+            cur.execute("SELECT dep_dirs FROM dir_cover_cache WHERE folder_path = ?", (folder_path,))
+            row = cur.fetchone()
+        deps = json.loads(row[0]) if row and row[0] else None
+        if not isinstance(deps, dict) or folder_path not in deps:
+            return True
+        try:
+            return any(os.stat(p).st_mtime_ns != m for p, m in deps.items())
+        except OSError:
             return True
 
-        cached_time = datetime.fromisoformat(result[0])
-        folder_modified_time = os.path.getmtime(folder_path)
-        return datetime.fromtimestamp(folder_modified_time) > cached_time
-
     @classmethod
-    def cache_media_files(cls, conn, folder_path, media_files):
+    def cache_media_files(cls, conn, folder_path, media_files, dep_dirs=None):
         media_files_json = json.dumps(media_files)
+        dep_dirs_json = json.dumps(dep_dirs or {})
         with closing(conn.cursor()) as cur:
             cur.execute("""
-                INSERT INTO dir_cover_cache (folder_path, modified_time, media_files)
-                VALUES (?, ?, ?)
-                ON CONFLICT(folder_path) DO UPDATE SET modified_time = excluded.modified_time, media_files = excluded.media_files
-            """, (folder_path, datetime.now().isoformat(), media_files_json))
+                INSERT INTO dir_cover_cache (folder_path, modified_time, media_files, dep_dirs)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(folder_path) DO UPDATE SET modified_time = excluded.modified_time,
+                    media_files = excluded.media_files, dep_dirs = excluded.dep_dirs
+            """, (folder_path, datetime.now().isoformat(), media_files_json, dep_dirs_json))
             conn.commit()
 
     @classmethod

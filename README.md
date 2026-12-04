@@ -1,7 +1,7 @@
 # Fork info: Infinite Image Browsing for Forge Neo, with JPEG XL support
 
 This is a fork of [zanllp/sd-webui-infinite-image-browsing](https://github.com/zanllp/sd-webui-infinite-image-browsing).
-It currently tracks upstream **v1.12.1**. Upstream changes are merged in
+It currently tracks upstream **v1.12.1 + main @ cf3bf08** (duplicate images, image variants, per-folder sorting). Upstream changes are merged in
 as normal merge commits, and the fork's changes are kept on top.
 
 **Tested with:** Stable Diffusion WebUI Forge Neo. This is the only host it has been tested with.
@@ -76,6 +76,7 @@ If you would like to support more software, please refer to: [parsers](https://g
 - You can also control the width of the grid images, allowing them to be displayed in widths ranging from 64px to 1024px.
 - Supports pre-generating thumbnails and video covers to improve performance using `--generate_video_cover` and `--generate_image_cache`.
 - Supports specifying the cache directory through the `IIB_CACHE_DIR` environment variable.
+- The number of threads that compute image hashes for the [Duplicate Images](#duplicate-images) view can be set with the `IIB_IMAGE_HASH_THREADS` environment variable (default 3, between 1 and 8).
 
 ### 🔍 Image Search & Favorite
 - The prompt, model, Lora, and other information will be converted into tags and sorted by frequency of use for precise searching.
@@ -127,6 +128,7 @@ If you would like to support more software, please refer to: [parsers](https://g
   - Supported multi-select operations include: delete, move, copy, pack download, add tags, remove tags, move to another folder, copy to another folder, drag and drop.
   - You can keep the multi-select state by clicking the "Keep Multi-Select" button in the lower right corner, allowing you to perform multiple operations on the selected file collection conveniently.
 - Drag-and-drop into folders and safer move/copy (continue on error).
+- Remembers the sorting method per folder, subfolders inherit it, see [Sorting per folder](#sorting-per-folder).
 
 ### 🆚 image comparison (similar to Imgsli)
 - Provides a side-by-side comparison of two images.
@@ -134,6 +136,30 @@ If you would like to support more software, please refer to: [parsers](https://g
 
 ### 🧠 Topic/Tag Analysis
 - Tag relationship graph visualization for topic clusters.
+
+### 🧬 Duplicate Images
+Find duplicate and near-duplicate images by their content, independent of file names and metadata.
+
+- **Near duplicates**: images that look almost the same (re-encoded, resized, slightly edited); a threshold sets how similar they must be
+- **Pixel duplicates**: images with identical pixels, even if the file name, the encoding, or the metadata differ
+- **Folder-style tiles**: each group is a tile with a thumbnail mosaic; a click opens the group in the grid, where you select, tag, and delete as usual
+- **Incremental background job**: image hashes are computed and compared only for new and changed images, with progress and a cancel button; the view starts the job when you open it
+
+> **Requirements**: Python dependencies `numpy` and `Pillow`
+>
+> 📸 See [Duplicate Images Preview](#duplicate-images) below for a screenshot and details.
+
+### 🎲 Image Variants
+Find images generated from the same prompt, grouped from their metadata.
+
+- **Seed variants**: same prompt, different seeds (batch runs, re-rolls, the same prompt on another day)
+- **Parameter variants**: same prompt and seed, different model, sampler, steps, CFG or other settings (model and sampler tests, X/Y/Z plots, runs with and without hires fix)
+- **Tiles like Duplicate Images**: each group shows its number of images, of seeds or parameter sets, and the prompt; a click opens it in the grid
+- **Filters**: minimum number of seeds, folders, and only groups that span several folders
+
+> **Requirements**: Python dependency `numpy`
+>
+> 📸 See [Image Variants Preview](#image-variants) below for screenshots and details.
 
 ### 🗂️ Smart Organize
 AI-powered automatic file organization
@@ -275,6 +301,36 @@ https://user-images.githubusercontent.com/25872019/230768207-daab786b-d4ab-489f-
 
 <img width="768" alt="image" src="https://user-images.githubusercontent.com/25872019/230064879-c95866ac-999d-4d4b-87ea-3e38c8479415.png">
 
+## Sorting per folder
+
+The sorting method you pick for a folder (pane settings → *Sorting method*) is remembered for that folder. The next time you open the folder, in any tab or pane and after a reload, it is shown in that order again.
+
+A choice applies to the folder and everything below it, until a subfolder has a choice of its own. Folders without a choice anywhere above them use the *Default Sorting Method* from the global settings.
+
+Example: your output folder holds one folder per day, and a few of them hold numbered series.
+
+```
+outputs/                  name descending   (chosen once: newest day first)
+├── 2024-05-01/           name descending   (inherited)
+│   └── storyboard/       name ascending    (chosen: shot 01, 02, 03 …)
+└── 2024-05-02/           name descending   (inherited, also for every new day folder)
+```
+
+Choosing a sorting method in the top-level overview of all folders makes it apply to every folder that has no choice of its own. On Windows the overview is not above the drives: choose per drive, in the top folder of each drive (e.g. `C:\`).
+
+Open panes follow at once: panes that show the same folder (or a folder below it that inherits) share its sorting, and a change of the *Default Sorting Method* reaches the folders that have no choice.
+
+To take back a choice, pick the method the folder would inherit anyway. That removes the folder's own choice instead of saving it, so the folder inherits again, including later changes above it. For the same reason, picking the *Default Sorting Method* in a folder with no choice above it saves nothing.
+
+When a folder's sorting differs from the *Default Sorting Method*, a small icon behind *More* in the toolbar shows it. Its tooltip says whether the choice is set on this folder or inherited, and from which folder.
+
+In the global settings, under *Other*:
+
+- **Apply to all folders** (below *Default Sorting Method*) forgets all remembered choices, so every folder uses the default sorting method again. Open panes switch at once. The button is disabled while nothing is remembered.
+- **Remember sorting per folder** turns the feature off and on. While it is off, IIB behaves as before: a new pane starts with the default sorting method and keeps the one you pick while you move between folders, and nothing is remembered. The choices made so far are kept and apply again once it is turned back on.
+
+The choices are saved with the other settings, on the server where IIB runs, so they are the same in every browser.
+
 ## Smart Organize
 
 AI-powered automatic file organization - groups similar images and creates meaningful folders.
@@ -288,6 +344,70 @@ AI-powered automatic file organization - groups similar images and creates meani
 <img width="800" alt="Smart Organize Preview List" src="docs/imgs/smart-organize-preview-list.png" />
 
 https://github.com/user-attachments/assets/c1279556-d255-4e71-b230-48523a4859bf
+
+## Duplicate Images
+
+<img width="800" alt="Duplicate Images" src="docs/imgs/duplicate-images.png" />
+
+Groups of **near duplicates** and **pixel duplicates**, computed from the image content. Open it from the startup page (**Duplicate Images**).
+
+### How to Use
+
+1. Open **“Duplicate Images”** from the startup page. If images have not been hashed yet, the view starts a background job and shows its progress (**Cancel** stops it, finished work is kept).
+2. The view opens on **Near duplicates**; switch to **Pixel duplicates** for identical pixels. For near duplicates, the **Threshold** (0–12, default 8) sets how similar images must be: `0` means "looks identical", higher values also group merely similar images, and from about 10 on similar images start to chain into large groups.
+3. Each tile shows a group with its number of images (and, for near duplicates, the largest distance between two members). Click it to open the group in the grid: images are ordered by similarity, the most typical one first. Select, tag, or delete there as usual.
+4. **Refresh** reloads the groups; **Compute missing** hashes the images that are not hashed yet and compares the new ones.
+
+> The job starts by itself when at most 20000 images are missing; above that, click **Compute missing**. In read-only mode (`IIB_ACCESS_CONTROL_PERMISSION=read-only`) nothing is computed, the view only shows what has been computed before.
+
+### How it Works
+
+- **Pixel hash**: SHA-256 over the decoded pixels (first frame, alpha on white, 16 bit scaled to 8 bit). The EXIF orientation is ignored, so the same pixels with a different orientation tag count as pixel duplicates.
+- **Perceptual hash**: 64-bit pHash (DCT of a 32×32 grayscale version). Near duplicates are the connected components of images whose Hamming distance is at most the threshold, and a group needs at least two different pixel hashes. Plain single-color images are excluded from near groups.
+- **Ordering**: a 32×32 grayscale thumbnail is stored per image; inside a group, images are sorted by their correlation to the most typical one.
+- **Storage**: table `image_hash` (about 1.1 KB per image) and table `image_hash_pair`, which holds the pairs of images that are at most 12 bits apart. Pairs are stored and only new or changed images are compared with the others, so opening the view reads the stored pairs and compares nothing. A hash is recomputed when the file size or modification time of the image changes or when the version of the procedure changes. Images that cannot be decoded are remembered as failed; images that could not be read (missing file, permissions) are retried in the next job.
+- **Cost**: for about 5000 images the first run takes roughly 35 s with 3 threads; later runs only process new and changed images. Comparing all images once takes roughly 40 s for 140000 images; later, comparing a few new images takes less than a second. Reading the groups of such a library takes well under a second, and changing the threshold is a filter over the stored pairs.
+
+### Configuration
+
+- **`IIB_IMAGE_HASH_THREADS`**: threads of the hash job, default `3`, between `1` and `8`
+
+### API Endpoints
+
+All routes are below `/infinite_image_browsing/db/`.
+
+- **State**: `GET image_groups_state` returns `total`, `hashed`, `failed`, `pending`, `skipped`, `unpaired` (hashed images not compared yet), `version` and the running `job`
+- **Start / cancel the job**: `POST image_groups_job_start` (returns `job_id`, joins a running job) and `POST image_groups_job_cancel`; both need write permission
+- **Job status**: `GET image_groups_job_status?job_id=...` (`queued`, `running`, `done`, `cancelled`, `error`, with `phase` (`hashing` or `pairing`), `done`, `total`, `pair_done`, `pair_total`, `skipped`)
+- **Groups**: `POST image_groups` with `kind` (`near`, the default, or `pixel`), `threshold`, `min_size`, `offset`, and `limit` (at most 1000); each group has `id`, `size`, `max_distance`, the first four file infos in `images`, and all paths in `paths`. Continue with `next_offset` while `has_more` is true.
+
+## Image Variants
+
+<img width="800" alt="Image Variants: seed variants" src="docs/imgs/image-variants-seed.png" />
+
+<img width="800" alt="Image Variants: parameter variants" src="docs/imgs/image-variants-params.png" />
+
+Groups of **seed variants** and **parameter variants**, read from the generation metadata. Open it from the startup page (**Image Variants**).
+
+### How to Use
+
+1. Open **“Image Variants”** from the startup page. No background job is needed: the groups come from the metadata the index already holds.
+2. Switch between **Seed variants** and **Parameter variants**. For seed variants, **Min. seeds** (default 3) sets how many different seeds a group needs.
+3. Limit the groups to **folders** (pick a library folder or type a path), or show **only groups across several folders** to hide the seeds of a single batch.
+4. Each tile shows the number of images, the number of seeds or parameter sets, and the prompt. Click it to open the group in the grid. Images are ordered by similarity where the image hashes of [Duplicate Images](#duplicate-images) exist, otherwise by date.
+
+### How it Works
+
+- **Prompt**: the positive prompt as raw text without `<lora:…>` tags, the negative prompt, and the LoRAs (name and weight, sorted). Images without a positive prompt or without a parameter line take no part; the view counts them. Images without a seed take no part either (the built-in ComfyUI parser writes none).
+- **Seed variants**: images with the same prompt and at least the minimum number of different seeds.
+- **Parameter variants**: images with the same prompt, seed and size and more than one set of generation parameters: every field of the parameter line except seed, size and source, for example model, sampler, steps, CFG, clip skip, hires fix or ADetailer.
+- **Cost**: the groups are computed once per data state and cached. For 100000 images, reading and grouping takes about one second; a cached request about 0.2 s.
+
+### API Endpoints
+
+All routes are below `/infinite_image_browsing/db/`.
+
+- **Groups**: `POST image_variants` with `kind` (`seed` or `params`), `min_seeds` (2–100, default 3, seed variants only), `folder_paths`, `multi_folder`, `offset`, and `limit` (at most 1000); each group has `id`, `size`, `variant_count` (seeds or parameter sets), a shortened `prompt`, the first four file infos in `images`, and all paths in `paths`. `no_prompt` counts the images without a positive prompt or parameter line. Continue with `next_offset` while `has_more` is true.
 
 ## Natural Language Categorization & Search (Experimental)
 

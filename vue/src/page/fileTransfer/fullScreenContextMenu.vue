@@ -10,7 +10,7 @@ import type { MenuInfo } from 'ant-design-vue/lib/menu/src/interface'
 import { debounce, throttle, last } from 'lodash-es'
 import { computed, watch, onMounted } from 'vue'
 import { ref } from 'vue'
-import { copy2clipboardI18n, type Dict } from '@/util'
+import { copy2clipboardI18n, useGlobalEventListen, type Dict } from '@/util'
 import { useResizeAndDrag } from './useResize'
 import {
   DragOutlined,
@@ -125,6 +125,14 @@ watch(
   },
   { immediate: true }
 )
+
+// after the tag cache is invalidated (e.g. tags changed in another browser tab), the grid refetches
+// only its viewable area, which may not contain the previewed file
+useGlobalEventListen('tagsInvalidated', () => {
+  if (props.file?.is_under_scanned_path) {
+    tagStore.fetchImageTags([props.file.fullpath])
+  }
+})
 
 watch(promptTabActivedKey, async (tabKey) => {
   if (tabKey === 'exif') {
@@ -422,7 +430,8 @@ Please return only tag names, do not include any other content.`
     )
 
     // 过滤掉已经添加到图像上的标签
-    const existingTagIds = new Set(selectedTag.value.map((t: Tag) => t.id))
+    // getTags rejects when the tags are unknown, so a failed fetch cannot toggle set tags off
+    const existingTagIds = new Set((await tagStore.getTags(props.file.fullpath)).map((t: Tag) => t.id))
     const tagsToAdd = matchedTags.filter((tag: Tag) => !existingTagIds.has(tag.id))
 
     if (tagsToAdd.length === 0) {

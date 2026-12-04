@@ -1,5 +1,18 @@
 <script setup lang="ts">
-import { DownOutlined, LeftCircleOutlined, RightCircleOutlined, ArrowLeftOutlined } from '@/icon'
+import {
+  DownOutlined,
+  LeftCircleOutlined,
+  RightCircleOutlined,
+  ArrowLeftOutlined,
+  ArrowUpOutlined,
+  ArrowDownOutlined,
+  SortAscendingOutlined,
+  SortDescendingOutlined,
+  ClockCircleOutlined,
+  CalendarOutlined,
+  DatabaseOutlined,
+  SwapOutlined
+} from '@/icon'
 import { useGlobalStore } from '@/store/useGlobalStore'
 import { useTiktokStore } from '@/store/useTiktokStore'
 import {
@@ -13,7 +26,8 @@ import {
   stackCache,
   useKeepMultiSelect,
   Props,
-  useGenInfoDiff
+  useGenInfoDiff,
+  tagStore
 } from './hook'
 import { SearchSelect } from 'vue3-ts-util'
 import { openTiktokViewWithFiles } from '@/util/tiktokHelper'
@@ -23,15 +37,15 @@ import FileItem from '@/components/FileItem.vue'
 import GridCellLevelSlider from '@/components/gridCellLevelSlider.vue'
 import fullScreenContextMenu from './fullScreenContextMenu.vue'
 import BaseFileListInfo from '@/components/BaseFileListInfo.vue'
-import { copy2clipboardI18n } from '@/util'
+import { copy2clipboardI18n, globalEvents } from '@/util'
 import { openFolder, flattenFolder } from '@/api'
-import { sortMethods } from './fileSort'
+import { SortMethod, sortMethods, sortMethodMap } from './fileSort'
 import { isTauri } from '@/util/env'
 import MultiSelectKeep from '@/components/MultiSelectKeep.vue'
 import { openSmartOrganizeConfig } from '@/util/smartOrganize'
 import { Modal, message } from 'ant-design-vue'
 import { t } from '@/i18n'
-import { h, ref, watch, onMounted, nextTick } from 'vue'
+import { h, ref, computed, watch, onMounted, nextTick } from 'vue'
 import { normalize } from '@/util/path'
 import FullscreenPreview from './FullscreenPreview.vue'
 
@@ -71,6 +85,7 @@ const {
   moreActionsDropdownShow,
   sortedFiles,
   sortMethod,
+  folderSortHint,
   itemSize,
   loadNextDir,
   loadNextDirLoading,
@@ -86,6 +101,37 @@ const { previewIdx, onPreviewVisibleChange, previewing, previewImgMove, canPrevi
 const tiktokStore = useTiktokStore()
 const { showMenuIdx } = useMobileOptimization()
 const { onClearAllSelected, onReverseSelect, onSelectAll } = useKeepMultiSelect()
+const folderSortTip = computed(() => {
+  const hint = folderSortHint.value
+  if (!hint) return ''
+  const method = sortMethodMap()[hint.method]
+  if (hint.own) return t('folderSortOwnTip', { method })
+  return t('folderSortInheritedTip', { method, folder: hint.from === '/' ? t('root') : hint.from })
+})
+const folderSortIcon = computed(() => {
+  const method = folderSortHint.value?.method
+  if (!method) return null
+  switch (method) {
+    case SortMethod.NAME_ASC:
+      return { icon: SortAscendingOutlined, dir: null }
+    case SortMethod.NAME_DESC:
+      return { icon: SortDescendingOutlined, dir: null }
+    case SortMethod.DATE_ASC:
+      return { icon: ClockCircleOutlined, dir: ArrowUpOutlined }
+    case SortMethod.DATE_DESC:
+      return { icon: ClockCircleOutlined, dir: ArrowDownOutlined }
+    case SortMethod.CREATED_TIME_ASC:
+      return { icon: CalendarOutlined, dir: ArrowUpOutlined }
+    case SortMethod.CREATED_TIME_DESC:
+      return { icon: CalendarOutlined, dir: ArrowDownOutlined }
+    case SortMethod.SIZE_ASC:
+      return { icon: DatabaseOutlined, dir: ArrowUpOutlined }
+    case SortMethod.SIZE_DESC:
+      return { icon: DatabaseOutlined, dir: ArrowDownOutlined }
+    case SortMethod.SHUFFLE:
+      return { icon: SwapOutlined, dir: null }
+  }
+})
 const { getGenDiff, changeIndchecked, seedChangeChecked, getRawGenParams, getGenDiffWatchDep } = useGenInfoDiff()
 
 // 双击空白处返回容易误触，暂时禁用
@@ -158,21 +204,30 @@ const onFlattenFolderClick = async () => {
     cancelText: t('cancel'),
     onOk: async () => {
       // Step 3: Execute flatten
+      const folder = currLocation.value
+      // the server moves files even if the request fails half way (timeout) or some files fail: whatever the
+      // outcome, the files of the subfolders may have other paths now
+      const syncViews = () => {
+        // the grids load the tags of the files they show (the lists are replaced a moment later)
+        tagStore.invalidateTagCache()
+        // every pane that shows the folder, a folder in it or a folder above it, not only this one
+        globalEvents.emit('refreshFileView', { paths: [folder] })
+      }
       try {
         message.loading({ content: t('flattenFolderExecuting'), key: 'flatten', duration: 0 })
-        const result = await flattenFolder({ folder_path: currLocation.value, dry_run: false })
+        const result = await flattenFolder({ folder_path: folder, dry_run: false })
         message.destroy('flatten')
+        syncViews()
 
         if (result.success) {
           message.success(t('flattenFolderSuccess', { count: result.moved_files }))
-          // Refresh the view
-          refresh()
         } else {
           message.error(`${t('error')}: ${result.errors?.join(', ')}`)
         }
       } catch (e: any) {
         message.destroy('flatten')
         message.error(e.message || String(e))
+        syncViews()
       }
     }
   })
@@ -323,6 +378,12 @@ onMounted(() => {
             :getPopupContainer="(trigger: any) => trigger.parentNode as HTMLDivElement">
             <a class="opt" @click.prevent>
               {{ $t('more') }}
+              <a-tooltip v-if="folderSortHint && folderSortIcon" :title="folderSortTip">
+                <span class="folder-sort-hint">
+                  <component :is="folderSortIcon.icon" />
+                  <component :is="folderSortIcon.dir" v-if="folderSortIcon.dir" class="folder-sort-dir" />
+                </span>
+              </a-tooltip>
             </a>
             <template #overlay>
               <div style="
@@ -496,6 +557,20 @@ onMounted(() => {
 
   a.opt {
     margin-left: 8px;
+  }
+
+  .folder-sort-hint {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 3px;
+    font-size: 12px;
+    opacity: 0.7;
+    vertical-align: -1px;
+
+    .folder-sort-dir {
+      font-size: 10px;
+      margin-left: 1px;
+    }
   }
 }
 
