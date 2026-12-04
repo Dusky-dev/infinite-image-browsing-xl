@@ -15,7 +15,7 @@ import AutoTagSettings from './AutoTagSettings.vue'
 import DataBackupSettings from './DataBackupSettings.vue'
 import { openRebuildImageIndexModal } from '@/components/functionalCallableComp'
 import { Dict } from '@/util'
-import { message } from 'ant-design-vue'
+import { Modal, message } from 'ant-design-vue'
 import { throttle, debounce } from 'lodash-es'
 import { useLocalStorage } from '@vueuse/core'
 import { prefix } from '@/util/const'
@@ -103,6 +103,17 @@ const isShortcutConflict = (keyStr: string) => {
   return keyStr && keyStr in shortCutsCountRec.value && shortCutsCountRec.value[keyStr] > 1
 }
 const disableMaximize = useLocalStorage(prefix+'disable_maximize', false)
+const applySortToAllFolders = () => {
+  Modal.confirm({
+    title: t('applySortToAllFolders'),
+    content: t('applySortToAllFoldersConfirm'),
+    okText: t('confirm'),
+    cancelText: t('cancel'),
+    onOk: () => {
+      globalStore.folderSortMethods = {}
+    }
+  })
+}
 const showPresetShortcutModal = ref(false)
 const presetShortcutGroups = computed(() => ([
   {
@@ -142,6 +153,16 @@ const presetShortcutGroups = computed(() => ([
         keys: 'Esc',
         location: t('shortcutPresetLocationFullscreen'),
         action: t('shortcutPresetActionFullscreenExit')
+      },
+      {
+        keys: '+ / -',
+        location: t('shortcutPresetLocationFullscreen'),
+        action: t('shortcutPresetActionFullscreenZoom')
+      },
+      {
+        keys: '1 / 0',
+        location: t('shortcutPresetLocationFullscreen'),
+        action: t('shortcutPresetActionFullscreenActualFit')
       }
     ]
   },
@@ -240,6 +261,14 @@ const presetShortcutGroups = computed(() => ([
       </a-form-item>
       <a-form-item :label="$t('defaultSortingMethod')">
         <search-select v-model:value="globalStore.defaultSortingMethod" :conv="sortMethodConv" :options="sortMethods" />
+        <div style="margin-top: 8px;">
+          <a-button :disabled="!Object.keys(globalStore.folderSortMethods).length" @click="applySortToAllFolders">
+            {{ $t('applySortToAllFolders') }}
+          </a-button>
+        </div>
+      </a-form-item>
+      <a-form-item :label="$t('rememberSortPerFolder')">
+        <a-switch v-model:checked="globalStore.rememberSortPerFolder" />
       </a-form-item>
 
       <a-form-item :label="$t('longPressOpenContextMenu')">

@@ -24,7 +24,7 @@ interface TabPaneBase {
 }
 
 interface OtherTabPane extends TabPaneBase {
-  type: 'global-setting' | 'tag-search' |  'batch-download' | 'workspace-snapshot' | 'random-image' | 'topic-search' | 'trend'
+  type: 'global-setting' | 'tag-search' |  'batch-download' | 'workspace-snapshot' | 'random-image' | 'topic-search' | 'trend' | 'image-groups' | 'image-variants'
 }
 
 export interface EmptyStartTabPane extends TabPaneBase  {
@@ -96,6 +96,7 @@ export interface TopicSearchMatchedImageGridTabPane extends TabPaneBase {
   type: 'topic-search-matched-image-grid'
   id: string
   title: string
+  subtitle?: string
   paths: string[]
 }
 export interface ImgSliTabPane extends TabPaneBase {
@@ -170,6 +171,9 @@ export interface Tab {
 
 export type Shortcut = Record<`toggle_tag_${string}` | 'delete' | 'download' | `copy_to_${string}`| `move_to_${string}`, string | undefined>
 
+/** zoom state the fullscreen preview opens in (and returns to on image switch / double click) */
+export type PreviewInitialZoom = 'shrinkToFit' | 'fit' | 'oneToOne'
+
 export type DefaultInitinalPage = `workspace_snapshot_${string}` | 'empty' | 'last-workspace-state'
 
 export type FullscreenMenuBlockVisibility = {
@@ -216,6 +220,8 @@ export const presistKeys = [
   'darkModeControl',
   'dontShowAgainNewImgOpts',
   'defaultSortingMethod',
+  'folderSortMethods',
+  'rememberSortPerFolder',
   'defaultGridCellWidth',
   'dontShowAgain',
   'lang',
@@ -229,6 +235,7 @@ export const presistKeys = [
   'shortcut',
   'ignoredConfirmActions',
   'previewBgOpacity',
+  'previewInitialZoom',
   'defaultInitinalPage',
   'autoRefreshWalkMode',
   'autoRefreshWalkModePosLimit',
@@ -262,6 +269,9 @@ export const useGlobalStore = defineStore(
     const enableThumbnail = ref(true)
     const gridThumbnailResolution = ref(512)
     const defaultSortingMethod = ref(SortMethod.CREATED_TIME_DESC)
+    /** sorting chosen by the user per folder (key: normalized folder path) */
+    const folderSortMethods = ref<Record<string, SortMethod>>({})
+    const rememberSortPerFolder = ref(true)
     const defaultGridCellWidth = ref(256)
 
     try {
@@ -454,6 +464,8 @@ export const useGlobalStore = defineStore(
       showTiktokNavigator,
       darkModeControl,
       defaultSortingMethod,
+      folderSortMethods,
+      rememberSortPerFolder,
       defaultGridCellWidth,
       defaultChangeIndchecked: ref(true),
       defaultSeedChangeChecked: ref(false),
@@ -482,6 +494,7 @@ export const useGlobalStore = defineStore(
       getShortPath,
       extraPathAliasMap,
       previewBgOpacity,
+      previewInitialZoom: ref<PreviewInitialZoom>('shrinkToFit'),
       defaultInitinalPage: ref<DefaultInitinalPage>('empty'),
       autoRefreshWalkMode: ref(true),
       autoRefreshWalkModePosLimit: ref(128),
