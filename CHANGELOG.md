@@ -2,6 +2,14 @@
 # English
 
 ## Next
+### ✨ ComfyUI: parameters read from the workflow graph
+ComfyUI images are now parsed by walking the workflow graph stored in the image, so seed, CFG scale, scheduler, clip skip, image size and values that pass through other nodes are read as well. Details in [ComfyUI Graph Walk](docs/comfyui-graph-walk.md).
+- Prompts that come through a text node the parser does not know are empty, not guessed.
+- The `Model` tag is the file name without folder and extension; for Image Saver images the `Sampler` tag is the ComfyUI name (`euler`, not `Euler`).
+- Model hash, hashes and Civitai resources of an A1111 text next to the graph are read from PNG only.
+- Nodes of your own can be added with a JSON rules file named by `IIB_COMFYUI_PARSER_RULES`.
+- Already indexed images keep their metadata until they are indexed again. "Rebuild image index" renews their tags, not the stored metadata that the detail panel shows and the image variants read. `python reparse_comfyui.py` parses the ComfyUI images of an existing library again and keeps custom tags and likes; see [ComfyUI Graph Walk](docs/comfyui-graph-walk.md#parse-the-images-again).
+
 ### ✨ Image variants: seed and parameter variants from the metadata
 A second view next to Duplicate Images groups images generated from the same prompt: seed variants (same prompt, different seeds) and parameter variants (same prompt and seed, different model, sampler, steps, CFG or other settings).
 - The groups come from the metadata in the index; no background job is needed. They are computed once per data state and cached.
@@ -17,6 +25,9 @@ A new view groups images that are the same picture: identical pixels (even with 
 - Needs numpy, which stays optional: without it the server starts normally and the routes answer with an error.
 - Groups are shown as tiles with a preview of up to four images; opening a group lists all its members. The list is loaded page by page (`next_offset` and `has_more` tell where to continue), and files that were deleted since the last index are left out of the groups shown.
 - The hash job starts by itself when the view is opened only for libraries of up to 20000 images; for larger ones a button starts it.
+
+### 🐛 The detail panel shows generation info more clearly
+Values that used to appear as raw text with quotes and brackets — such as `Hashes`, `Civitai resources` and `FreeU Stages` — are now formatted into readable rows: each FreeU stage on its own row, and Civitai resources with model name and version instead of long technical IDs. Hashes that already have a row of their own ("Model hash", "Lora hashes") are no longer repeated. Editing a value and saving writes it back unchanged.
 
 ## 2026-11-15
 ### macOS desktop preview and release 1.11.0
@@ -966,6 +977,14 @@ Triggered under the same circumstances as above, there will be a button to updat
 # 中文
 
 ## Next
+### ✨ ComfyUI：从工作流图读取参数
+ComfyUI 图片现在通过遍历图片中保存的工作流图来解析，因此种子、CFG、调度器、Clip skip、图片尺寸以及经过其他节点的值也会读取。详见 [ComfyUI 图遍历解析](docs/comfyui-graph-walk-zh.md)。
+- 经过解析器不认识的文本节点的提示词为空，而不是猜测。
+- `Model` 标签是不含文件夹和扩展名的文件名；Image Saver 图片的 `Sampler` 标签是 ComfyUI 中的名称（`euler`，而不是 `Euler`）。
+- 工作流图之外的 A1111 文本中的模型哈希、哈希和 Civitai 资源只从 PNG 读取。
+- 自定义节点可通过 `IIB_COMFYUI_PARSER_RULES` 指定的 JSON 规则文件添加。
+- 已索引的图片在重新索引之前保留原有的元数据。“重建图像索引”会更新标签，但不会更新已保存的元数据（详情面板显示、图像变体读取的内容）。`python reparse_comfyui.py` 可重新解析现有图库中的 ComfyUI 图片，并保留自定义标签和点赞，详见 [ComfyUI 图遍历解析](docs/comfyui-graph-walk-zh.md#重新解析图片)。
+
 ### ✨ 图像变体：从元数据中查找种子变体与参数变体
 在重复图像旁新增视图，把同一提示词生成的图片归为一组：种子变体（提示词相同，种子不同）和参数变体（提示词和种子相同，模型、采样器、步数、CFG 或其他设置不同）。
 - 分组来自索引中的元数据，无需后台任务；每个数据状态只计算一次并缓存。
@@ -981,6 +1000,9 @@ Triggered under the same circumstances as above, there will be a button to updat
 - 需要 numpy，但它仍是可选依赖：没有 numpy 时服务器照常启动，相关接口返回错误。
 - 分组以卡片形式显示，每组预览最多四张图片，打开分组可查看全部成员。列表分页加载（`next_offset` 和 `has_more` 指明从何处继续），自上次索引以来已删除的文件不会出现在显示的分组中。
 - 仅当图库不超过 20000 张图片时，打开视图会自动启动哈希任务；更大的图库需点击按钮启动。
+
+### 🐛 详情面板更清晰地显示生成信息
+以前以带引号和括号的原始文本显示的生成信息（如 `Hashes`、`Civitai resources`、`FreeU Stages`）现在格式化为易读的条目：每个 FreeU 阶段单独一行，Civitai 资源显示模型名称和版本，而不再是冗长的技术 ID。已有单独条目的哈希（“Model hash”、“Lora hashes”）不再重复。编辑某个值并保存会原样写回。
 
 ## 2026-11-15
 ### macOS 桌面预览版与 1.11.0 发布准备
