@@ -40,6 +40,21 @@ yarn dev
 yarn build
 ```
 
+Frontend PRs verify the production build in CI; you don't need to commit
+`vue/dist/` or `javascript/index.js`. When frontend changes land on `main`,
+the **Sync frontend build** workflow opens or updates one PR with those files.
+It merges only the publisher App's PR, after a clean rebuild matches the
+committed files and both the Vue and Python PR checks pass. No changes means
+no PR. A failed check leaves the PR open.
+
+In **Settings > Actions > General > Workflow permissions**, enable **Allow
+GitHub Actions to create and approve pull requests**. The default token permissions
+can stay read-only. Configure a private GitHub App installed only on this
+repository with Contents and Pull requests read/write. Store its client ID in
+`IIB_FRONTEND_APP_CLIENT_ID` and its key in the `IIB_FRONTEND_APP_PRIVATE_KEY`
+secret of the `iib-frontend-publisher` environment, restricted to `main`.
+To retry a sync, run the workflow on `main`.
+
 ### Lint with [ESLint](https://eslint.org/)
 
 ```sh

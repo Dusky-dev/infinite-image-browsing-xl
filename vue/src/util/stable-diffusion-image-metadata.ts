@@ -71,6 +71,82 @@ const preproccessConfigs = [
   //...There should be many configs that need to be preprocessed in the future
 ];
 
+export const formatGenInfoValue = (v: any) => (v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v))
+// objects as a quoted JSON string; text with a comma, colon or line break quoted as A1111 writes it
+export const quoteGenInfoValue = (v: any) => {
+  if (v !== null && typeof v === 'object') return JSON.stringify(JSON.stringify(v))
+  const text = String(v)
+  return /[,:\n]/.test(text) ? JSON.stringify(text) : text
+}
+
+const isPlainObjectArray = (v: any): v is Record<string, any>[] =>
+  Array.isArray(v) && v.every((x) => x && typeof x === 'object' && !Array.isArray(x))
+
+// a Civitai resource as two rows: `Civitai resource N` names it (name and version), `Civitai resource N AIR`
+// gives the air identifier for tools without its `urn:air:` prefix; the model version id stays out, the air
+// covers it, and the weight stays out because the <lora:> tags of the prompt already show it. The kind
+// (checkpoint, lora, …) is part of the air.
+const civitaiResourceRow = (res: Record<string, any>) => {
+  let row = String(res.modelName ?? '')
+  const version = res.modelVersionName ?? res.versionName
+  if (version) row += (row ? ' ' : '') + String(version)
+  return row
+}
+
+// the hash values a "Lora hashes" row lists, e.g. "a: 111, b: 222" → Set {"111", "222"}; matched by value so the
+// name format (and any colon in it) does not matter
+const loraHashValues = (row: unknown): Set<string> => {
+  const values = new Set<string>()
+  if (typeof row !== 'string') return values
+  for (const part of row.split(',')) {
+    const hash = part.slice(part.lastIndexOf(':') + 1).trim()
+    if (hash) values.add(hash)
+  }
+  return values
+}
+
+// for display: leave out what the other rows already say and show FreeU stages and Civitai resources as rows.
+// The model hash and the lora hashes have rows of their own ("Model hash", "Lora hashes"), so they leave the
+// Hashes objects (written "Hashes" and computed "hashes"); an object left empty disappears, and a hash that no
+// row covers stays. The computed "resources" only restate the model row, the Lora hashes row and <lora:> tags.
+export function withoutDerivedDuplicates<T extends Record<string, any>>(meta: T): T {
+  const out: Record<string, any> = {}
+  for (const [key, value] of Object.entries(meta)) {
+    if (key === 'FreeU Stages' && isPlainObjectArray(value)) {
+      value.forEach((stage, i) => {
+        out[`FreeU Stage ${i + 1}`] = Object.entries(stage).map(([k, v]) => `${k.replace(/_factor$/, '')} ${v}`).join(', ')
+      })
+    } else if (key === 'Civitai resources' && isPlainObjectArray(value)) {
+      const tag = (i: number) => (value.length > 1 ? ` ${i + 1}` : '')
+      value.forEach((res, i) => {
+        out[`Civitai resource${tag(i)}`] = civitaiResourceRow(res)
+        // the air without its urn:air: namespace prefix; the kind (checkpoint, lora, …) is part of it
+        const air = typeof res.air === 'string' ? res.air.replace(/^urn:air:/, '') : ''
+        if (air) out[`Civitai resource${tag(i)} AIR`] = air
+      })
+    } else out[key] = value
+  }
+  delete out.resources
+  const modelHash = out['Model hash']
+  const listedLoraHashes = loraHashValues(out['Lora hashes'])
+  for (const key of ['Hashes', 'hashes']) {
+    const hashes = out[key]
+    if (hashes === null || typeof hashes !== 'object' || Array.isArray(hashes)) continue
+    const rest: Record<string, any> = {}
+    let removed = false
+    for (const [k, v] of Object.entries(hashes)) {
+      if (k === 'model' && modelHash !== undefined && String(v) === String(modelHash)) { removed = true; continue }
+      if (k.startsWith('LORA:') && listedLoraHashes.has(String(v))) { removed = true; continue }
+      rest[k] = v
+    }
+    if (removed) {
+      if (Object.keys(rest).length) out[key] = rest
+      else delete out[key]
+    }
+  }
+  return out as T
+}
+
 export function parse(parameters: string): ImageMeta {
   const metadata: ImageMeta = {};
   if (!parameters) return metadata;
@@ -117,10 +193,21 @@ export function parse(parameters: string): ImageMeta {
   let match;
   while ((match = regex.exec(detailsLine)) !== null) {
     let k = match[1];
-    const v = match[2].replace(/\\(.)/g, '$1');
+    // a quoted value is a JSON string literal; only text starting with { or [ becomes structure
+    let v = match[2].replace(/\\(.)/g, '$1');
+    let structured = true;
+    if (match[2].startsWith('"')) {
+      try {
+        v = JSON.parse(match[2]);
+        structured = /^\s*[{[]/.test(v);
+      } catch (e) {
+        // not a valid literal: keep the current path
+      }
+    }
     if (!k) continue;
     k = getImageMetaKey(k, imageMetaKeyMap);
-    metadata[k.trim()] = tryParseJson((v ?? '').trim());
+    const trimmed = (v ?? '').trim();
+    metadata[k.trim()] = structured ? tryParseJson(trimmed) : trimmed;
   }
 
   // 这些信息不是很重要，所以推后
