@@ -17,7 +17,7 @@ concurrency:
 jobs:
   sync:
     # Fork: only upstream has the publisher app and environment.
-    if: github.ref == 'refs/heads/main' && github.repository == 'zanllp/sd-webui-infinite-image-browsing'
+    if: github.ref == 'refs/heads/main' && github.repository == 'zanllp/infinite-image-browsing'
     runs-on: ubuntu-latest
     environment: iib-frontend-publisher
     permissions:
@@ -38,7 +38,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Build frontend
         id: build

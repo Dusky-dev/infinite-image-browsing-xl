@@ -7,7 +7,7 @@ import { ref, onMounted, watch } from 'vue'
 import { GridViewFile, useGlobalStore } from '@/store/useGlobalStore'
 import { getRandomImages, getModelCheckpoints } from '@/api/db'
 import { identity } from '@vueuse/core'
-import fullScreenContextMenu from '@/page/fileTransfer/fullScreenContextMenu.vue'
+import { useInfoPanelSource } from '@/store/useInfoPanelStore'
 import { openTiktokViewWithFiles } from '@/util/tiktokHelper'
 import MultiSelectKeep from '@/components/MultiSelectKeep.vue'
 
@@ -138,6 +138,7 @@ const onContextMenuClickU: typeof onContextMenuClick = async (e, file, idx) => {
   await onContextMenuClick(e, file, idx)
 }
 
+useInfoPanelSource(images, previewIdx, previewing, onContextMenuClickU)
 </script>
 <template>
   <div class="container" ref="stackViewEl">
@@ -204,8 +205,6 @@ const onContextMenuClickU: typeof onContextMenuClick = async (e, file, idx) => {
     </div>
     <FullscreenPreview :files="images" :preview-idx="previewIdx" :previewing="previewing"
       @visible-change="onPreviewVisibleChange" />
-    <fullScreenContextMenu v-if="previewing && images && images[previewIdx]" :file="images[previewIdx]"
-      :idx="previewIdx" @context-menu-click="onContextMenuClickU" />
   </div>
 </template>
 <style scoped lang="scss">
