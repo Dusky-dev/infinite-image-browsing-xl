@@ -26,6 +26,36 @@ TAG_ABSTRACTION_CACHE_VERSION = 2.1
 TAG_GRAPH_CACHE_VERSION = 1
 _MAX_TAGS_FOR_LLM = int(os.getenv("IIB_TAG_GRAPH_MAX_TAGS_FOR_LLM", "500") or "500")
 _TOPK_TAGS_FOR_LLM = int(os.getenv("IIB_TAG_GRAPH_TOPK_TAGS_FOR_LLM", "500") or "500")
+
+
+def _md5_json(obj) -> str:
+    return hashlib.md5(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def graph_cache_key(topic_cluster_cache_key: str, lang: str) -> str:
+    """One graph cache entry per clustering cache entry and language.
+
+    Rebuilding the graph overwrites this entry, so entries do not pile up when
+    the clustering result or the settings change.
+    """
+    key_hash = _md5_json({"topic_cluster_cache_key": topic_cluster_cache_key, "lang": lang})
+    return f"tag_graph_v{TAG_GRAPH_CACHE_VERSION}_{key_hash}"
+
+
+def graph_cache_fingerprint(result, lang: str, ai_model: str, llm_available: bool) -> str:
+    """Everything the graph is built from; a cached graph is used only if this matches."""
+    return _md5_json(
+        {
+            "graph_v": TAG_GRAPH_CACHE_VERSION,
+            "abstraction_v": TAG_ABSTRACTION_CACHE_VERSION,
+            "result": _md5_json(result),
+            "lang": lang,
+            "ai_model": str(ai_model or ""),
+            "llm": bool(llm_available),
+            "topk": _TOPK_TAGS_FOR_LLM,
+            "max_tags": _MAX_TAGS_FOR_LLM,
+        }
+    )
 _LLM_REQUEST_TIMEOUT_SEC = int(os.getenv("IIB_TAG_GRAPH_LLM_TIMEOUT_SEC", "180") or "180")
 _LLM_MAX_ATTEMPTS = int(os.getenv("IIB_TAG_GRAPH_LLM_MAX_ATTEMPTS", "5") or "5")
 
@@ -92,6 +122,9 @@ TAG_GRAPH_JSON_SCHEMA = {
 class TagGraphReq(BaseModel):
     folder_paths: List[str]
     lang: Optional[str] = "en"  # Language for LLM output
+    # Exact clustering cache entry to build from (the result the frontend is
+    # displaying). Without it the latest entry matching the folders is used.
+    topic_cluster_cache_key: Optional[str] = None
 
 
 class LayerNode(BaseModel):
@@ -342,33 +375,60 @@ If unsure about Level 2, OMIT it entirely. Start response with {{ and end with }
 
         folders = sorted(req.folder_paths)
 
-        # Get the latest cluster result for these folders
+        # Get the clustering result for these folders: the exact entry the
+        # frontend displays when it knows its cache key, otherwise the latest
+        # entry matching the folders.
         conn = DataBase.get_conn()
 
         from contextlib import closing
-        with closing(conn.cursor()) as cur:
-            # Avoid full table scan on large DBs; we only need recent caches for matching.
-            cur.execute(
-                """SELECT cache_key, folders, result FROM topic_cluster_cache
-                   ORDER BY updated_at DESC
-                   LIMIT 200"""
-            )
-            rows = cur.fetchall()
-
-        # Find a cache that matches the folders (order-independent)
         folders_set = set(folders)
         row = None
         topic_cluster_cache_key: Optional[str] = None
 
-        for cache_row in rows:
-            try:
-                cached_folders = json.loads(cache_row[1]) if isinstance(cache_row[1], str) else cache_row[1]
-                if isinstance(cached_folders, list) and set(cached_folders) == folders_set:
-                    topic_cluster_cache_key = str(cache_row[0] or "")
-                    row = (topic_cluster_cache_key, cache_row[2])
-                    break
-            except Exception:
-                continue
+        requested_key = str(req.topic_cluster_cache_key or "").strip()
+        if requested_key:
+            with closing(conn.cursor()) as cur:
+                cur.execute(
+                    "SELECT cache_key, folders, result FROM topic_cluster_cache WHERE cache_key = ?",
+                    (requested_key,),
+                )
+                cache_row = cur.fetchone()
+            if cache_row:
+                try:
+                    cached_folders = json.loads(cache_row[1]) if isinstance(cache_row[1], str) else cache_row[1]
+                    # Use the entry only while its folders still match the request.
+                    if isinstance(cached_folders, list) and set(cached_folders) == folders_set:
+                        topic_cluster_cache_key = str(cache_row[0] or "")
+                        row = (topic_cluster_cache_key, cache_row[2])
+                except Exception:
+                    pass
+            if not row:
+                logger.info(
+                    "[tag_graph] requested_key_unusable key=%s folders=%s",
+                    requested_key,
+                    len(folders),
+                )
+
+        if not row:
+            with closing(conn.cursor()) as cur:
+                # Avoid full table scan on large DBs; we only need recent caches for matching.
+                cur.execute(
+                    """SELECT cache_key, folders, result FROM topic_cluster_cache
+                       ORDER BY updated_at DESC
+                       LIMIT 200"""
+                )
+                rows = cur.fetchall()
+
+            # Find a cache that matches the folders (order-independent)
+            for cache_row in rows:
+                try:
+                    cached_folders = json.loads(cache_row[1]) if isinstance(cache_row[1], str) else cache_row[1]
+                    if isinstance(cached_folders, list) and set(cached_folders) == folders_set:
+                        topic_cluster_cache_key = str(cache_row[0] or "")
+                        row = (topic_cluster_cache_key, cache_row[2])
+                        break
+                except Exception:
+                    continue
 
         if not row:
             raise HTTPException(
@@ -396,35 +456,37 @@ If unsure about Level 2, OMIT it entirely. Start response with {{ and end with }
 
 
 
-        # Graph cache (best-effort): cache by topic_cluster_cache_key + lang + version.
-        graph_cache_key = None
+        # Graph cache (best-effort): one entry per topic_cluster_cache_key + lang,
+        # used only while the fingerprint of its inputs still matches.
+        graph_key = None
+        graph_fingerprint = None
         if topic_cluster_cache_key:
             try:
-                graph_cache_key_hash = hashlib.md5(
-                    json.dumps(
-                        {
-                            "v": TAG_GRAPH_CACHE_VERSION,
-                            "topic_cluster_cache_key": topic_cluster_cache_key,
-                            "lang": str(req.lang or ""),
-                        },
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    ).encode("utf-8")
-                ).hexdigest()
-                graph_cache_key = f"tag_graph_v{TAG_GRAPH_CACHE_VERSION}_{graph_cache_key_hash}"
-                cached_graph = GlobalSetting.get_setting(conn, graph_cache_key)
-                if cached_graph:
-                    cached_graph_obj = json.loads(cached_graph) if isinstance(cached_graph, str) else cached_graph
-                    if isinstance(cached_graph_obj, dict) and "layers" in cached_graph_obj and "links" in cached_graph_obj:
-                        cached_graph_obj.setdefault("stats", {})
-                        if isinstance(cached_graph_obj["stats"], dict):
-                            cached_graph_obj["stats"].setdefault("topic_cluster_cache_key", topic_cluster_cache_key)
-                        logger.info(
-                            "[tag_graph] cache_hit topic_cluster_cache_key=%s cost_ms=%s",
-                            topic_cluster_cache_key,
-                            int((time.time() - t0) * 1000),
-                        )
-                        return cached_graph_obj
+                lang_key = str(req.lang or "")
+                graph_key = graph_cache_key(topic_cluster_cache_key, lang_key)
+                graph_fingerprint = graph_cache_fingerprint(
+                    result, lang_key, ai_model, bool(openai_api_key) and bool(openai_base_url)
+                )
+                cached = GlobalSetting.get_setting(conn, graph_key)
+                if isinstance(cached, str):
+                    cached = json.loads(cached)
+                cached_graph_obj = cached.get("graph") if isinstance(cached, dict) else None
+                if (
+                    isinstance(cached, dict)
+                    and cached.get("fingerprint") == graph_fingerprint
+                    and isinstance(cached_graph_obj, dict)
+                    and "layers" in cached_graph_obj
+                    and "links" in cached_graph_obj
+                ):
+                    cached_graph_obj.setdefault("stats", {})
+                    if isinstance(cached_graph_obj["stats"], dict):
+                        cached_graph_obj["stats"].setdefault("topic_cluster_cache_key", topic_cluster_cache_key)
+                    logger.info(
+                        "[tag_graph] cache_hit topic_cluster_cache_key=%s cost_ms=%s",
+                        topic_cluster_cache_key,
+                        int((time.time() - t0) * 1000),
+                    )
+                    return cached_graph_obj
             except Exception:
                 pass
 
@@ -554,7 +616,6 @@ If unsure about Level 2, OMIT it entirely. Start response with {{ and end with }
             lang = req.lang or "en"
 
             # Generate cache key for this set of tags (with version)
-            import hashlib
             tags_sorted = sorted(llm_tags_set)
             cache_input = f"v{TAG_ABSTRACTION_CACHE_VERSION}|{ai_model}|{lang}|topk={len(tags_sorted)}|{','.join(tags_sorted)}"
             cache_key_hash = hashlib.md5(cache_input.encode()).hexdigest()
@@ -708,9 +769,13 @@ If unsure about Level 2, OMIT it entirely. Start response with {{ and end with }
         ).dict()
 
         # Save graph cache (best-effort)
-        if graph_cache_key:
+        if graph_key:
             try:
-                GlobalSetting.save_setting(conn, graph_cache_key, json.dumps(resp_obj, ensure_ascii=False))
+                GlobalSetting.save_setting(
+                    conn,
+                    graph_key,
+                    json.dumps({"fingerprint": graph_fingerprint, "graph": resp_obj}, ensure_ascii=False),
+                )
                 conn.commit()
             except Exception:
                 pass

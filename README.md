@@ -1,7 +1,7 @@
 # Fork info: Infinite Image Browsing for Forge Neo, with JPEG XL support
 
-This is a fork of [zanllp/sd-webui-infinite-image-browsing](https://github.com/zanllp/sd-webui-infinite-image-browsing).
-It currently tracks upstream **v1.12.1 + main @ b7ea2a8** (duplicate images, image variants, per-folder sorting, ComfyUI graph walk). Upstream changes are merged in
+This is a fork of [zanllp/infinite-image-browsing](https://github.com/zanllp/infinite-image-browsing).
+It currently tracks upstream **v1.13.0 + main @ b7951b7** (Vue 3.5 / Vite 8 frontend, topic search updates, pinned info panel, path-trust fixes). Upstream changes are merged in
 as normal merge commits, and the fork's changes are kept on top.
 
 **Tested with:** Stable Diffusion WebUI Forge Neo. This is the only host it has been tested with.
@@ -44,16 +44,13 @@ future merges stay clean. They are inactive when IIB runs as a Forge Neo extensi
 
 # Original README (upstream)
 
-> 🌍 i18n Advisory: Some translations may be incomplete or inaccurate. Pull requests are welcome for improvements!
+# Infinite Image Browsing (IIB)
+
+<img src="vue/src-tauri/icons/128x128@2x.png" alt="IIB icon" width="128" height="128" align="right" />
+
+[中文文档](./README-zh.md) · [Change log](./CHANGELOG.md) · [Installation / Running](#installation--running)
 
 > ✨ **New from the same author**: [SpindleStudio](https://github.com/zanllp/SpindleStudio) — a Threads-style parallel image generation studio. Its images carry SD WebUI–compatible metadata and are indexed by IIB out of the box.
-
-[中文文档](./README-zh.md)
-[Change log](./CHANGELOG.md)
-[Installation / Running](#installation--running)
-
-
-#  Infinite Image Browsing (IIB)
 
 ### Software Support and Development Progress Overview
 | Software               | Support          | Provided by |
@@ -89,7 +86,7 @@ If you would like to support more software, please refer to: [parsers](https://g
 - Auto-tagging with custom rules.
 
 ### 🖼️ View Images/Videos & `Send To`
-- Supports viewing image generation information. Also supported in full-screen preview mode.
+- View generation details in full-screen preview or [pin the info panel to your workspace](#workspace-info-panel) to see them while browsing.
 - EXIF/metadata is integrated in full-screen preview with nested JSON navigation and highlighting.
 - Supports sending images to other tabs and third-party extensions such as ControlNet , openOutpaint.
 - Support full-screen preview and enable custom shortcut key operations while in full-screen preview mode.
@@ -261,6 +258,16 @@ During the first use, you need to click and wait for the index generation. For m
 Image search supports translation, see https://github.com/zanllp/sd-webui-infinite-image-browsing/issues/39 for more detail. Feel free to share files for other languages to facilitate everyone's use.
 <img width="1109" alt="image" src="https://github.com/zanllp/sd-webui-infinite-image-browsing/assets/25872019/62d1ffe3-2d1f-4449-803a-970273753855">
 <img width="620" alt="image" src="https://user-images.githubusercontent.com/25872019/234639759-2d270fe5-b24b-4542-b75a-a025ba78ec89.png">
+
+## Workspace info panel
+
+Open an image in full-screen preview and click the pin at the top of the info panel (**Pin to workspace**). The panel stays on the right when you close the preview. All tabs and split panes share it. TikTok-style view temporarily hides it.
+
+- **Click** an image or video to see its details. **Double-click** to preview it. Click the pin again to restore the default single-click preview.
+- Drag the handle on the left edge of the panel to resize it.
+- Click the gear and expand [**Action Buttons**](docs/imgs/workspace-panel-actions.jpg) in **Panel Settings** to choose which buttons to show. Switching off the whole group keeps your choices.
+
+<img width="800" alt="The pinned info panel shows the prompt and parameters for the selected image" src="docs/imgs/workspace-info-panel.jpg" />
 
 ## Full Screen Preview (Side-by-Side Layout)
 ![11](https://github.com/zanllp/sd-webui-infinite-image-browsing/assets/25872019/ee941bfc-0c1b-4777-91df-115435cc8542)

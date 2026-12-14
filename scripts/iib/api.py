@@ -71,7 +71,11 @@ from scripts.iib.db.datamodel import (
     GlobalSetting,
 )
 from scripts.iib.db.update_image_data import update_image_data, rebuild_image_index, add_image_data_single
-from scripts.iib.topic_cluster import mount_topic_cluster_routes
+from scripts.iib.topic_cluster import (
+    mount_topic_cluster_routes,
+    topic_search_default_min_cluster_size,
+    topic_search_default_threshold,
+)
 from scripts.iib.image_groups import mount_image_groups_routes
 from scripts.iib.tag_graph import mount_tag_graph_routes
 from scripts.iib.organize_files import mount_organize_routes
@@ -414,17 +418,14 @@ def infinite_image_browsing_api(app: FastAPI, **kwargs):
         if not enable_access_control:
             return True
         try:
-            parent_paths = mem["all_scanned_paths"]
             path = to_abs_path(path)
-            for parent_path in parent_paths:
+            for parent_path in mem["all_scanned_paths"]:
                 parent_path = os.path.realpath(parent_path)
-                if len(path) <= len(parent_path):
-                    if parent_path.startswith(path):
-                        return True
-                else:
-                    if path.startswith(parent_path + os.sep):
-                        return True
-        except:
+                # inside a scanned path, or one of its ancestors so the UI can
+                # navigate down to it; commonpath compares whole path components
+                if safe_commonpath([path, parent_path]) in (path, parent_path):
+                    return True
+        except Exception:
             pass
         return False
 
@@ -489,6 +490,11 @@ def infinite_image_browsing_api(app: FastAPI, **kwargs):
             "launch_mode": kwargs.get("launch_mode", "sd"),
             "export_fe_fn": bool(kwargs.get("export_fe_fn")),
             "app_fe_setting": app_fe_setting,
+            # Topic Search parameter defaults from the environment, read per request.
+            "topic_search_defaults": {
+                "threshold": topic_search_default_threshold(),
+                "min_cluster_size": topic_search_default_min_cluster_size(),
+            },
             "is_readonly": not is_api_writeable,
         }
     
@@ -1126,6 +1132,7 @@ def infinite_image_browsing_api(app: FastAPI, **kwargs):
     @app.get(api_base + "/image_geninfo", dependencies=[Depends(verify_secret)])
     async def image_geninfo(path: str):
         from scripts.iib.db.update_image_data import get_exif_data
+        check_path_trust(path)
         conn = DataBase.get_conn()
         try:
             img = DbImg.get(conn, path)
@@ -1162,6 +1169,9 @@ def infinite_image_browsing_api(app: FastAPI, **kwargs):
         res = {}
         conn = DataBase.get_conn()
         for path in req.paths:
+            if not is_path_trusted(path):
+                res[path] = ""
+                continue
             try:
                 img = DbImg.get(conn, path)
                 if img:
@@ -1176,6 +1186,7 @@ def infinite_image_browsing_api(app: FastAPI, **kwargs):
 
     @app.get(api_base + "/image_exif", dependencies=[Depends(verify_secret)])
     async def image_exif(path: str):
+        check_path_trust(path)
         try:
             if get_video_type(path):
                 return {}

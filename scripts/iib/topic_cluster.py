@@ -30,6 +30,40 @@ _np = None
 _hnswlib = None
 _PERF_DEPS_READY = False
 
+# Topic Search clustering defaults, configurable via environment (see .env.example).
+# Read on every call so a restart picks changes up; invalid values fall back to
+# 0.90 / 2. Both are limited to the input field ranges: threshold 0.5-0.99,
+# minimum cluster size 1-50.
+_TOPIC_THRESHOLD_FALLBACK = 0.90
+_TOPIC_MIN_CLUSTER_SIZE_FALLBACK = 2
+_TOPIC_MIN_CLUSTER_SIZE_MAX = 50
+
+
+def topic_search_default_threshold() -> float:
+    raw = os.environ.get("IIB_TOPIC_THRESHOLD")
+    if raw is None:
+        return _TOPIC_THRESHOLD_FALLBACK
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return _TOPIC_THRESHOLD_FALLBACK
+    if not math.isfinite(value):
+        return _TOPIC_THRESHOLD_FALLBACK
+    return max(0.5, min(value, 0.99))
+
+
+def topic_search_default_min_cluster_size() -> int:
+    raw = os.environ.get("IIB_TOPIC_MIN_CLUSTER_SIZE")
+    if raw is None:
+        return _TOPIC_MIN_CLUSTER_SIZE_FALLBACK
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return _TOPIC_MIN_CLUSTER_SIZE_FALLBACK
+    if value < 1:
+        return _TOPIC_MIN_CLUSTER_SIZE_FALLBACK
+    return min(value, _TOPIC_MIN_CLUSTER_SIZE_MAX)
+
 # JSON schema to enforce valid topic naming output from LLM (for llama.cpp grammar conversion)
 _TOPIC_NAMING_JSON_SCHEMA = {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -904,7 +938,7 @@ def mount_topic_cluster_routes(
             batch_size = max(1, min(int(req.batch_size or 64), 256))
             max_chars = max(256, min(int(req.max_chars or 4000), 8000))
             force = bool(req.force_embed)
-            recursive = bool(req.recursive) if req.recursive is not None else True
+            recursive = req.include_subfolders
             logger.info(f"[_run_cluster_job] recursive={recursive}, req.recursive={req.recursive}")
             for f in folders:
                 logger.info(f"[_run_cluster_job] Building embeddings for folder: {f}, recursive={recursive}")
@@ -934,20 +968,7 @@ def mount_topic_cluster_routes(
             embeddings_count = int(row[0] or 0)
             embeddings_max_updated_at = str(row[1] or "")
 
-            cache_params = {
-                "model": model,
-                "threshold": float(req.threshold or 0.90),
-                "min_cluster_size": int(req.min_cluster_size or 2),
-                "assign_noise_threshold": req.assign_noise_threshold,
-                "title_model": req.title_model,
-                "lang": str(req.lang or ""),
-                "nv": _PROMPT_NORMALIZE_VERSION,
-                "nm": _PROMPT_NORMALIZE_MODE,
-                "recursive": recursive,
-            }
-            h = hashlib.sha1()
-            h.update(json.dumps({"folders": folders, "params": cache_params}, ensure_ascii=False, sort_keys=True).encode("utf-8"))
-            cache_key = h.hexdigest()
+            cache_key, cache_params = _cluster_cache_key_and_params(req, folders, model)
             cached = TopicClusterCache.get(conn, cache_key)
             if (
                 cached
@@ -955,7 +976,10 @@ def mount_topic_cluster_routes(
                 and str(cached.get("embeddings_max_updated_at") or "") == embeddings_max_updated_at
                 and isinstance(cached.get("result"), dict)
             ):
-                _job_upsert(job_id, {"status": "done", "stage": "done", "result": cached["result"], "cache_hit": True})
+                _job_upsert(
+                    job_id,
+                    {"status": "done", "stage": "done", "result": cached["result"], "cache_hit": True, "cache_key": cache_key}
+                )
                 return
 
             # Clustering + titling progress
@@ -995,7 +1019,7 @@ def mount_topic_cluster_routes(
                 conn.commit()
             except Exception:
                 pass
-            _job_upsert(job_id, {"status": "done", "stage": "done", "result": res})
+            _job_upsert(job_id, {"status": "done", "stage": "done", "result": res, "cache_key": cache_key})
         except HTTPException as e:
             _job_upsert(job_id, {"status": "error", "stage": "error", "error": str(e.detail)})
         except Exception as e:
@@ -1312,11 +1336,13 @@ def mount_topic_cluster_routes(
         folder_paths: Optional[List[str]] = None
         model: Optional[str] = None
         force_embed: Optional[bool] = False
-        # Default a bit stricter to avoid over-merged broad topics for natural-language prompts.
-        threshold: Optional[float] = 0.90
+        # Slightly stricter avoids over-merged broad topics for natural-language prompts;
+        # None falls back to IIB_TOPIC_THRESHOLD (default 0.90).
+        threshold: Optional[float] = None
         batch_size: Optional[int] = 64
         max_chars: Optional[int] = 4000
-        min_cluster_size: Optional[int] = 2
+        # None falls back to IIB_TOPIC_MIN_CLUSTER_SIZE (default 2).
+        min_cluster_size: Optional[int] = None
         # B: LLM title generation
         title_model: Optional[str] = None
         # Reduce noise by reassigning small-cluster members to best large cluster if similarity is high enough
@@ -1330,6 +1356,27 @@ def mount_topic_cluster_routes(
         recursive: Optional[bool] = True
         # Existing folder names in dest directory (for file organize: AI will prefer reusing these)
         existing_folder_names: Optional[List[str]] = None
+
+        @property
+        def include_subfolders(self) -> bool:
+            return self.recursive is not False
+
+    def _cluster_cache_key_and_params(
+        req: ClusterIibOutputReq, folders: List[str], model: str
+    ) -> Tuple[str, Dict]:
+        params = {
+            "model": model,
+            "threshold": float(req.threshold or topic_search_default_threshold()),
+            "min_cluster_size": int(req.min_cluster_size or topic_search_default_min_cluster_size()),
+            "assign_noise_threshold": req.assign_noise_threshold,
+            "title_model": req.title_model,
+            "lang": str(req.lang or ""),
+            "nv": _PROMPT_NORMALIZE_VERSION,
+            "nm": _PROMPT_NORMALIZE_MODE,
+            "recursive": req.include_subfolders,
+        }
+        payload = json.dumps({"folders": folders, "params": params}, ensure_ascii=False, sort_keys=True)
+        return hashlib.sha1(payload.encode("utf-8")).hexdigest(), params
 
     def _scope_cache_stale_by_folders(conn: Connection, folders: List[str]) -> Dict:
         """
@@ -1414,19 +1461,7 @@ def mount_topic_cluster_routes(
         model = req.model or embedding_model
         conn = DataBase.get_conn()
 
-        cache_params = {
-            "model": str(model),
-            "threshold": float(req.threshold or 0.90),
-            "min_cluster_size": int(req.min_cluster_size or 2),
-            "assign_noise_threshold": req.assign_noise_threshold,
-            "title_model": req.title_model,
-            "lang": str(req.lang or ""),
-            "nv": _PROMPT_NORMALIZE_VERSION,
-            "nm": _PROMPT_NORMALIZE_MODE,
-        }
-        h = hashlib.sha1()
-        h.update(json.dumps({"folders": folders, "params": cache_params}, ensure_ascii=False, sort_keys=True).encode("utf-8"))
-        cache_key = h.hexdigest()
+        cache_key, _ = _cluster_cache_key_and_params(req, folders, model)
 
         cached = TopicClusterCache.get(conn, cache_key)
         folder_state = _scope_cache_stale_by_folders(conn, folders)
@@ -1507,9 +1542,9 @@ def mount_topic_cluster_routes(
 
         folder = folders[0]
         model = req.model or embedding_model
-        threshold = float(req.threshold or 0.90)
+        threshold = float(req.threshold or topic_search_default_threshold())
         threshold = max(0.0, min(threshold, 0.999))
-        min_cluster_size = max(1, int(req.min_cluster_size or 2))
+        min_cluster_size = max(1, int(req.min_cluster_size or topic_search_default_min_cluster_size()))
         title_model = req.title_model or os.getenv("TOPIC_TITLE_MODEL") or ai_model
         output_lang = _normalize_output_lang(req.lang)
         assign_noise_threshold = req.assign_noise_threshold
@@ -1529,7 +1564,7 @@ def mount_topic_cluster_routes(
 
         logger.info("[cluster_after] use_title_cache=%s force_title=%s", use_title_cache, force_title)
 
-        recursive = bool(req.recursive) if req.recursive is not None else False
+        recursive = req.include_subfolders
         logger.info("[cluster_after] recursive=%s", recursive)
 
         # Extract existing folder names for AI to consider reusing
@@ -2044,8 +2079,8 @@ def mount_topic_cluster_routes(
     # Return internal functions for use by other modules (e.g., organize_files)
     async def start_cluster_job_for_organize(
         folder_paths: List[str],
-        threshold: float = 0.90,
-        min_cluster_size: int = 2,
+        threshold: Optional[float] = None,
+        min_cluster_size: Optional[int] = None,
         lang: str = "en",
         recursive: bool = False,
         existing_folder_names: Optional[List[str]] = None,

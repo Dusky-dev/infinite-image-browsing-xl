@@ -1,13 +1,10 @@
-  
-> ✨ 同一作者的新应用：[SpindleStudio](https://github.com/zanllp/SpindleStudio)——Threads 式并发生图工作台，生成的图片自带 SD WebUI 兼容元数据，IIB 开箱即可索引。
-
 # 无边图像浏览
 
+<img src="vue/src-tauri/icons/128x128@2x.png" alt="IIB 图标" width="128" height="128" align="right" />
 
-[查看近期更新](./CHANGELOG.md)
+[English](./README.md) · [查看近期更新](./CHANGELOG-zh.md) · [安装/运行](#安装运行)
 
-[安装/运行](#安装运行)
-
+> ✨ 同一作者的新应用：[SpindleStudio](https://github.com/zanllp/SpindleStudio)——Threads 式并发生图工作台，生成的图片自带 SD WebUI 兼容元数据，IIB 开箱即可索引。
 
 ## 主要特性
 
@@ -35,7 +32,7 @@
 - 删除操作在 TikTok 视图中保持同步。
 
 ### 🖼️ 查看图像/视频和“发送到”
-- 支持查看图像生成信息。全屏预览下同样支持。
+- 在全屏预览中查看图像生成信息，或将[信息面板固定到工作区](#工作区信息面板)，边浏览边查看。
 - EXIF/元数据集成在全屏预览中，支持分层浏览与高亮显示。
 - 支持将图像发送到其他选项卡和其他插件，例如 ControlNet, openOutpaint。
 - 支持全屏预览，并且支持在全屏预览下使用自定义快捷键进行操作
@@ -200,6 +197,16 @@ IIB 可以与 Claude Code、Cursor 和 OpenClaw 等 AI 助手一起使用。详�
 ## 图像比较
 
 ![ezgif com-video-to-gif](https://github.com/zanllp/sd-webui-infinite-image-browsing/assets/25872019/4023317b-0b2d-41a3-8155-c4862eb43846)
+
+## 工作区信息面板
+
+打开一张图片的全屏预览，点击信息面板顶部的图钉（**固定到工作区**）。关闭预览后，面板会留在工作区右侧，所有标签页和分屏共用。进入抖音式浏览时，面板会暂时隐藏。
+
+- **单击**图片或视频，在右侧查看它的信息；**双击**打开预览。再次点击图钉可取消固定，恢复默认的单击预览。
+- 拖动两个分区之间的把手，调整面板宽度。
+- 点击齿轮，在「面板设置」中展开「[操作按钮](docs/imgs/workspace-panel-actions.jpg)」，勾选要显示的按钮。关闭总开关后，IIB 仍会记住你的选择。
+
+<img width="800" alt="右侧固定面板显示所选图片的提示词和生成参数" src="docs/imgs/workspace-info-panel.jpg" />
 
 ## 全屏预览 (并排布局)
 ![11](https://github.com/zanllp/sd-webui-infinite-image-browsing/assets/25872019/ee941bfc-0c1b-4777-91df-115435cc8542)
