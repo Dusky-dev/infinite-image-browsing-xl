@@ -72,6 +72,9 @@ const {
   multiSelectedIdxs,
   spinning
 } = useHookShareState().toRefs()
+// O(1) membership for every visible cell instead of Array.includes over the
+// whole selection (select-all on a 10k folder made each render O(cells x n)).
+const multiSelectedIdxSet = computed(() => new Set(multiSelectedIdxs.value))
 void scroller.value
 void stackViewEl.value
 const { currLocation, currPage, refresh, copyLocation, back, openNext, stack, quickMoveTo,
@@ -444,7 +447,7 @@ onMounted(() => {
           <template v-slot="{ item: file, index: idx, active }">
             <!-- idx 和file有可能丢失 -->
             <file-item :idx="parseInt(idx)" :file="file" :active="active"
-              v-model:show-menu-idx="showMenuIdx" :selected="multiSelectedIdxs.includes(idx)" :cell-width="cellWidth"
+              v-model:show-menu-idx="showMenuIdx" :selected="multiSelectedIdxSet.has(idx)" :cell-width="cellWidth"
               @file-item-click="onFileItemClick" @dragstart="onFileDragStart" @dragend="onFileDragEnd"
               @context-menu-click="onContextMenuClick"
               @drop-to-folder="onDropToFolder"

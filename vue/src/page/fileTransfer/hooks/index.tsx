@@ -217,8 +217,9 @@ export function useKeepMultiSelect () {
   const { eventEmitter, multiSelectedIdxs, sortedFiles } = useHookShareState().toRefs()
   const onSelectAll = () => eventEmitter.value.emit('selectAll')
   const onReverseSelect = () => {
+    const selected = new Set(multiSelectedIdxs.value)
     multiSelectedIdxs.value = sortedFiles.value.map((_, idx) => idx)
-      .filter(v => !multiSelectedIdxs.value.includes(v))
+      .filter(v => !selected.has(v))
   }
   const onClearAllSelected = () => {
     multiSelectedIdxs.value = []

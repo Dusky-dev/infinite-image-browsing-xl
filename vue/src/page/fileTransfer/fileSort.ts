@@ -35,63 +35,65 @@ export const sortMethodConv: SearchSelectConv<SortMethod> = {
 }
 type FileList = FileNodeInfo[]
 
-const compareByType = (a: FileNodeInfo, b: FileNodeInfo) => {
-  const sa = a.type === 'dir' ? 1 : 0
-  const sb = b.type === 'dir' ? 1 : 0
-  return sb - sa
+// One collator for every comparison. `a.localeCompare(b)` with no arguments is
+// defined (ECMA-402) as `new Intl.Collator().compare(a, b)`, so the order is
+// identical, but localeCompare builds/looks up a collator on every call.
+const nameCollator = new Intl.Collator()
+
+type SortKey = number | string
+
+/**
+ * Key read once per file. The old comparators parsed dates / lowercased names
+ * inside every comparison (~2 * n log n times, each read going through the
+ * reactive proxy); a 10k folder took tens of ms per re-sort. Keys are read
+ * through the proxy on purpose: a rename mutates `file.name` in place and the
+ * computed list must still track it.
+ */
+const sortKeyOf = (file: FileNodeInfo, method: SortMethod): SortKey => {
+  switch (method) {
+    case SortMethod.DATE_ASC:
+    case SortMethod.DATE_DESC:
+      return Date.parse(file.date)
+    case SortMethod.CREATED_TIME_ASC:
+    case SortMethod.CREATED_TIME_DESC:
+      return Date.parse(file.created_time)
+    case SortMethod.NAME_ASC:
+    case SortMethod.NAME_DESC:
+      return file.name.toLowerCase()
+    case SortMethod.SIZE_ASC:
+    case SortMethod.SIZE_DESC:
+      return file.bytes
+    default:
+      throw new Error(`Invalid sort method: ${method}`)
+  }
 }
 
-const compareByDate = (a: FileNodeInfo, b: FileNodeInfo) => {
-  const da = Date.parse(a.date)
-  const db = Date.parse(b.date)
-  return da - db
-}
-
-const compareByCreatedDate = (a: FileNodeInfo, b: FileNodeInfo) => {
-  const da = Date.parse(a.created_time)
-  const db = Date.parse(b.created_time)
-  return da - db
-}
-
-const compareByName = (a: FileNodeInfo, b: FileNodeInfo) => {
-  const an = a.name.toLowerCase()
-  const bn = b.name.toLowerCase()
-  return an.localeCompare(bn)
-}
-
-const compareBySize = (a: FileNodeInfo, b: FileNodeInfo) => {
-  return a.bytes - b.bytes
-}
+const isDescending = (method: SortMethod) =>
+  method === SortMethod.DATE_DESC ||
+  method === SortMethod.CREATED_TIME_DESC ||
+  method === SortMethod.NAME_DESC ||
+  method === SortMethod.SIZE_DESC
 
 export const sortFiles = (files: FileList, method: SortMethod) => {
-  const compare = (a: FileNodeInfo, b: FileNodeInfo) => {
-    switch (method) {
-      case SortMethod.DATE_ASC:
-        return compareByDate(a, b)
-      case SortMethod.DATE_DESC:
-        return compareByDate(b, a)
-      case SortMethod.CREATED_TIME_ASC:
-        return compareByCreatedDate(a, b)
-      case SortMethod.CREATED_TIME_DESC:
-        return compareByCreatedDate(b, a)
-      case SortMethod.NAME_ASC:
-        return compareByName(a, b)
-      case SortMethod.NAME_DESC:
-        return compareByName(b, a)
-      case SortMethod.SIZE_ASC:
-        return compareBySize(a, b)
-      case SortMethod.SIZE_DESC:
-        return compareBySize(b, a)
-      case SortMethod.SHUFFLE:
-        return 0
-      default:
-        throw new Error(`Invalid sort method: ${method}`)
-    }
-  }
   if (method === SortMethod.SHUFFLE) {
     const dirs = shuffle(files.filter(v => v.type === 'dir'))
     const items = shuffle(files.filter(v => v.type !== 'dir'))
     return dirs.concat(items)
   }
-  return files.slice().sort((a, b) => compareByType(a, b) || compare(a, b))
+  const isName = method === SortMethod.NAME_ASC || method === SortMethod.NAME_DESC
+  const desc = isDescending(method)
+  const entries = files.map((file) => ({
+    file,
+    isDir: file.type === 'dir' ? 1 : 0,
+    key: sortKeyOf(file, method)
+  }))
+  type Entry = (typeof entries)[number]
+  // Same results as before: dirs first, then `a - b` (NaN counts as equal, as
+  // Array.prototype.sort does) or the collator; descending swaps the operands,
+  // so ties keep their input order in both directions (sort is stable).
+  const cmpKey = isName
+    ? (a: Entry, b: Entry) => nameCollator.compare(a.key as string, b.key as string)
+    : (a: Entry, b: Entry) => (a.key as number) - (b.key as number)
+  entries.sort((a, b) => (b.isDir - a.isDir) || (desc ? cmpKey(b, a) : cmpKey(a, b)))
+  return entries.map((e) => e.file)
 }

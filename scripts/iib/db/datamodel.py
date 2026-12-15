@@ -1,3 +1,4 @@
+import functools
 from datetime import datetime
 import json
 import random
@@ -67,6 +68,14 @@ def page_cursor_clause(cursor: str, params: List, table="image"):
     return "({}.date < ?)".format(table)
 
 
+@functools.lru_cache(maxsize=64)
+def _compile_search_regexp(expr):
+    # SQLite calls regexp() once per row; compiling here once per pattern
+    # instead of once per row makes a REGEXP search over a large library
+    # several times faster (re's own cache still costs a lookup + flag hash).
+    return re.compile(expr, flags=re.IGNORECASE | re.MULTILINE | re.DOTALL)
+
+
 class DataBase:
     local = threading.local()
 
@@ -109,8 +118,7 @@ class DataBase:
             def regexp(expr, item):
                 if not isinstance(item, str):
                     return False
-                reg = re.compile(expr, flags=re.IGNORECASE | re.MULTILINE | re.DOTALL)
-                return reg.search(item) is not None
+                return _compile_search_regexp(expr).search(item) is not None
 
             conn.create_function("regexp", 2, regexp)
 
@@ -1106,7 +1114,7 @@ class Tag:
         with closing(conn.cursor()) as cur:
             cur.execute(
                 """
-                SELECT tag.name, COUNT(DISTINCT image_tag.image_id)
+                SELECT tag.name, COUNT(*)
                 FROM tag
                 JOIN image_tag ON image_tag.tag_id = tag.id
                 WHERE tag.type = 'Model'
@@ -1288,6 +1296,12 @@ class ImageTag:
                             PRIMARY KEY (image_id, tag_id)
                         )"""
             )
+            # The primary key only serves lookups by image_id. Tag searches,
+            # NOT/OR subqueries and model counts filter by tag_id and scanned
+            # the whole table without this index.
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS image_tag_idx_tag_image ON image_tag(tag_id, image_id)"
+            )
             try:
                 cur.execute(
                     """ALTER TABLE image_tag
@@ -1358,7 +1372,6 @@ class ImageTag:
             for folder_path in folder_paths:
                 folder_clauses.append("(image.path LIKE ?)")
                 params.append(os.path.join(folder_path, "%"))
-                print(folder_path)
             where_clauses.append("(" + " OR ".join(folder_clauses) + ")")
 
         if not random_sort:
