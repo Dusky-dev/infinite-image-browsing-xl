@@ -4,10 +4,13 @@
 import { Splitpanes, Pane } from 'splitpanes'
 import { FileNodeInfo } from '@/api/files'
 import { getImageGenerationInfo } from '@/api'
-import { watch, ref } from 'vue'
+import { watch, ref, defineAsyncComponent } from 'vue'
 import { createReactiveQueue } from '@/util'
 import { parse, formatGenInfoValue } from '@/util/stable-diffusion-image-metadata'
 import { useGlobalStore } from '@/store/useGlobalStore'
+
+// loaded on first use: keeps vue-diff out of the startup bundle
+const VueDiff = defineAsyncComponent(() => import('@/components/LazyVueDiff.vue'))
 
 const props = defineProps<{
   lImg: FileNodeInfo,

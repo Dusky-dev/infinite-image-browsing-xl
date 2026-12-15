@@ -1,0 +1,1 @@
+import{Ai as e,Ii as t,Li as n,Oi as r}from"./index-DvuuaTRo.js";function i(i,a,o){if(!t(o))return!1;var s=typeof a;return(s==`number`?r(o)&&e(a,o.length):s==`string`&&a in o)?n(o[a],i):!1}export{i as t};

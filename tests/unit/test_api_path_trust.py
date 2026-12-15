@@ -131,6 +131,34 @@ class PathTrustTest(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertIn(SECRET, r.text)
 
+    def test_listing_inside_scan_drops_symlink_escaping_it(self):
+        # children of a trusted folder skip the per-file realpath, except links
+        outside = os.path.join(self.workdir, "outside")
+        os.makedirs(outside)
+        os.makedirs(os.path.join(self.scan, "sub"))
+        try:
+            os.symlink(outside, os.path.join(self.scan, "link_out"))
+            os.symlink(os.path.join(self.scan, "sub"), os.path.join(self.scan, "link_in"))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks not available")
+        r = _client.get(API + "/files", params={"folder_path": self.scan})
+        self.assertEqual(r.status_code, 200)
+        names = {f["name"] for f in r.json()["files"]}
+        self.assertIn("clip.txt", names)
+        self.assertIn("sub", names)
+        self.assertIn("link_in", names)
+        self.assertNotIn("link_out", names)
+
+    def test_trusted_parents_follow_scanned_path_changes(self):
+        other = os.path.join(self.workdir, "other")
+        os.makedirs(other)
+        with open(os.path.join(other, "x.txt"), "w") as f:
+            f.write(INSIDE)
+        target = os.path.join(other, "x.txt")
+        self.assertEqual(_client.get(API + "/file", params={"path": target, "t": "1"}).status_code, 403)
+        iib_api.mem["all_scanned_paths"] = [self.scan, other]
+        self.assertEqual(_client.get(API + "/file", params={"path": target, "t": "1"}).status_code, 200)
+
     def test_access_control_off_unchanged(self):
         with patch.object(iib_api, "enable_access_control", False):
             r = _client.get(API + "/file", params={"path": os.path.join(self.workdir, "sca"), "t": "1"})

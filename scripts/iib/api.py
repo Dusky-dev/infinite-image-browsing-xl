@@ -414,13 +414,31 @@ def infinite_image_browsing_api(app: FastAPI, **kwargs):
             logger.error(e)
         return False
 
-    def is_path_trusted(path: str):
+    # keyed by the scanned-path list, so adding/removing a path refreshes it
+    _trusted_parents_cache = {}
+
+    def trusted_parent_paths() -> List[str]:
+        """realpath of every scanned path, cached until the list changes.
+
+        Resolving each scanned path again for every file made the trust check
+        of a 10k-file folder cost tens of thousands of extra realpath calls,
+        and every thumbnail/file request paid it once per scanned path.
+        """
+        paths = tuple(mem["all_scanned_paths"])
+        cached = _trusted_parents_cache.get("value")
+        if cached is None or cached[0] != paths:
+            cached = (paths, [os.path.realpath(p) for p in paths])
+            _trusted_parents_cache["value"] = cached
+        return cached[1]
+
+    def is_path_trusted(path: str, parents: Optional[List[str]] = None):
         if not enable_access_control:
             return True
         try:
             path = to_abs_path(path)
-            for parent_path in mem["all_scanned_paths"]:
-                parent_path = os.path.realpath(parent_path)
+            if parents is None:
+                parents = trusted_parent_paths()
+            for parent_path in parents:
                 # inside a scanned path, or one of its ancestors so the UI can
                 # navigate down to it; commonpath compares whole path components
                 if safe_commonpath([path, parent_path]) in (path, parent_path):
@@ -450,7 +468,24 @@ def infinite_image_browsing_api(app: FastAPI, **kwargs):
             raise HTTPException(status_code=403)
 
     def filter_allowed_files(files: List[FileInfoDict]):
-        return [x for x in files if is_path_trusted(x["fullpath"])]
+        if not enable_access_control:
+            return files
+        parents = trusted_parent_paths()
+        return [x for x in files if is_path_trusted(x["fullpath"], parents)]
+
+    def is_link_like(entry: os.DirEntry) -> bool:
+        """True for an entry that realpath() could resolve somewhere else.
+
+        On Windows a junction is not reported by is_symlink() before Python
+        3.12, so any reparse point counts; DirEntry caches that stat on
+        Windows, so this costs no extra system call.
+        """
+        if entry.is_symlink():
+            return True
+        if is_win:
+            attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+            return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+        return False
 
 
 
@@ -828,12 +863,22 @@ def infinite_image_browsing_api(app: FastAPI, **kwargs):
                     files.append(
                         {"type": "dir", "size": "-", "name": item, "fullpath": item}
                     )
+                files = filter_allowed_files(files)
             else:
                 if not os.path.exists(folder_path):
                     return {"files": []}
                 folder_path = to_abs_path(folder_path)
                 check_path_trust(folder_path)
                 is_under_scanned_path = is_path_under_parents(folder_path)
+                # Access control: folder_path is already a realpath, so a child
+                # that is not a link resolves to folder_path/name. When the
+                # folder sits inside a trusted scanned path, every such child
+                # does too and needs no realpath of its own; links and the
+                # children of a mere ancestor folder still get the full check.
+                parents = trusted_parent_paths() if enable_access_control else []
+                folder_inside_trusted = enable_access_control and any(
+                    safe_commonpath([folder_path, p]) == p for p in parents
+                )
                 # scandir 一次批量枚举就把每个条目的名字/大小/时间读回来了，
                 # DirEntry 的 stat()/is_file()/is_dir() 在 Windows 上直接复用这份数据，
                 # 不额外发系统调用。旧实现对每个文件调一次 os.path.exists()，等于把
@@ -845,10 +890,15 @@ def infinite_image_browsing_api(app: FastAPI, **kwargs):
                             stat = item.stat()
                             is_file = item.is_file()
                             is_dir = item.is_dir()
+                            needs_full_check = enable_access_control and not (
+                                folder_inside_trusted and not is_link_like(item)
+                            )
                         except OSError:
                             # 迭代期间被删除/不可访问：跳过，与原 os.path.exists() 判断等价
                             continue
                         fullpath = os.path.normpath(item.path)
+                        if needs_full_check and not is_path_trusted(fullpath, parents):
+                            continue
                         name = item.name
                         date = get_formatted_date(stat.st_mtime)
                         created_time = get_created_date_by_stat(stat)
@@ -883,7 +933,10 @@ def infinite_image_browsing_api(app: FastAPI, **kwargs):
             # logger.error(e)
             raise HTTPException(status_code=400, detail=str(e))
 
-        return {"files": filter_allowed_files(files)}
+        # Every entry was trust-checked above (or is a Windows drive). Return
+        # a JSONResponse so FastAPI skips jsonable_encoder, which walked each
+        # of the plain str/int/bool dicts again and cost more than the scan.
+        return JSONResponse({"files": files})
     
 
     @app.post(api_base + "/batch_get_files_info", dependencies=[Depends(verify_secret)])

@@ -64,6 +64,7 @@ declare module '@vue/runtime-core' {
     ImageViewNameModal: typeof import('./src/components/ImageViewNameModal.vue')['default']
     IndexStatusIndicator: typeof import('./src/components/IndexStatusIndicator.vue')['default']
     KvPairEditor: typeof import('./src/components/KvPairEditor.vue')['default']
+    LazyVueDiff: typeof import('./src/components/LazyVueDiff.vue')['default']
     MultiSelectKeep: typeof import('./src/components/MultiSelectKeep.vue')['default']
     NumInput: typeof import('./src/components/numInput.vue')['default']
     OrganizeJobsPanel: typeof import('./src/components/OrganizeJobsPanel.vue')['default']
