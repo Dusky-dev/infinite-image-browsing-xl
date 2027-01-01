@@ -109,7 +109,11 @@ class DataBase:
         # Keep connections thread-local, but initialize/migrate each DB schema
         # only once in this process. Other threads can then read from their own
         # connections without trying to acquire SQLite schema write locks.
-        db_path = os.path.abspath(clz.get_db_file_path())
+        db_path = clz.get_db_file_path()
+        # every ":memory:" connection is its own empty database, not a file in the cwd
+        is_memory = db_path == ":memory:"
+        if not is_memory:
+            db_path = os.path.abspath(db_path)
         conn = connect(db_path)
         try:
             # Give concurrent indexing/cover-cache writes time to complete.
@@ -126,7 +130,7 @@ class DataBase:
             # Mark it initialized only after a successful commit. If migration
             # fails, roll back and let a later attempt retry.
             with clz._schema_init_lock:
-                if db_path not in clz._schema_initialized_paths:
+                if is_memory or db_path not in clz._schema_initialized_paths:
                     try:
                         Folder.create_table(conn)
                         ImageTag.create_table(conn)
@@ -1057,10 +1061,16 @@ class Tag:
         self.display_name = tags_translate.get(name)
 
     @staticmethod
-    def validate_tag_name(name: str):
+    def validate_tag_name(name: str, tag_type: str):
         if not name:
             return None
-        
+
+        # Keep resource names intact. Truncation could merge distinct resources.
+        if tag_type in {
+            "Model", "lora", "lyco", "Refiner", "Sampler", "Hires upscaler", "Postprocess upscaler",
+        }:
+            return "INVALID_TAG_NAME_TOO_LONG" if len(name) > 512 else None
+
         # Check if name starts with Chinese characters
         if len(name) > 0 and '\u4e00' <= name[0] <= '\u9fff':
             # Chinese starts: max 12 characters
@@ -1162,7 +1172,7 @@ class Tag:
         assert name and type
 
         # Validate tag name
-        error_name = cls.validate_tag_name(name)
+        error_name = cls.validate_tag_name(name, type)
         if error_name:
             # Return None for invalid tag names
             return None
