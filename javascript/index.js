@@ -13,7 +13,7 @@ Promise.resolve().then(async () => {
     <link rel="icon" type="image/png" href="/infinite_image_browsing/fe-static/assets/32x32-Bjl7m4Mz.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Infinite Image Browsing</title>
-    <script type="module" crossorigin src="/infinite_image_browsing/fe-static/assets/index-DvuuaTRo.js"></script>
+    <script type="module" crossorigin src="/infinite_image_browsing/fe-static/assets/index-Kaq8zG71.js"></script>
     <link rel="modulepreload" crossorigin href="/infinite_image_browsing/fe-static/assets/rolldown-runtime-BLXQ4ufn.js">
     <link rel="stylesheet" crossorigin href="/infinite_image_browsing/fe-static/assets/index-B4Rmk-qA.css">
   </head>
@@ -90,7 +90,7 @@ Promise.resolve().then(async () => {
         }
         const topRect = iibTop.getBoundingClientRect()
         wrap.style = `
-          top:${Math.max(isLobe() ? 32 : 128, topRect.top) - 10}px;
+          top:${Math.max(isLobe() ? 32 : 128, topRect.top + window.scrollY) - 10}px;
           position: fixed;
           left: 10px;
           right: 10px;
